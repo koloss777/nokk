@@ -10606,6 +10606,41 @@ mod tests {
         assert_eq!(out["nested"], serde_json::json!(["b1", "t1", "b2"]), "{out}");
     }
 
+    /// A query tries a selector only below an element with the id or class its
+    /// ancestors need. Ancestors of the root count, ids may repeat, and a class
+    /// inside another class name is not that class. Answers from Chrome 151.
+    #[tokio::test]
+    async fn a_query_skips_subtrees_without_the_ancestor_a_selector_needs() {
+        let _serial = serial().await;
+        let engine = engine(1, 2);
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html(
+            "https://example.com/",
+            "<html><body><div id=g1 class='aa bb'><section class=aab><p class=x>1</p>\
+             <span id=g2><i class=x>2</i></span></section><p class=x>3</p></div>\
+             <div id=g1><b class=x>4</b></div><div class=b><em>5</em></div></body></html>",
+        )
+        .await
+        .unwrap();
+        let out = ctx
+            .evaluate(
+                "(() => {
+               const sec = document.querySelector('section');
+               const r = (root, s) => [...root.querySelectorAll(s)].map(e => e.textContent).join(',') +
+                 '|' + (root.querySelector(s) ? root.querySelector(s).textContent : 'null');
+               return [r(document, '#g1 .x'), r(sec, '#g1 .x'), r(sec, '.aa .x'), r(sec, '.aab .x'),
+                 r(document, '.aa section + .x'), r(document, '#g1 ~ div em'), r(document, '.b em, #g2 .x'),
+                 r(document, '.a em'), r(document, ':is(#g1, .zz) .x')].join(' ');
+             })()",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out, "1,2,3,4|1 1,2|1 1,2|1 1,2|1 3|3 5|5 2,5|2 |null 1,2,3,4|1",
+            "{out}"
+        );
+    }
+
     /// Pseudo-classes and all four combinators. The old engine read `:root` as a tag
     /// name, so variables from `:root { … }` reached no element.
     #[tokio::test]

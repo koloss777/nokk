@@ -112,7 +112,7 @@
   const __LAZY_MARGIN = 1250, __LAZY_FRAME_MARGIN = 2500;
   const __lazyDeferred = (el) => {
     if (el.__ptLazyGo) return false;
-    if (__s_toLowerCase(__s_trim(String(__ptGetA(el, 'loading') || ''))) !== 'lazy') return false;
+    if (__s_toLowerCase(__s_trim(String(__ptGetL(el, 'loading') || ''))) !== 'lazy') return false;
     __lazyPending.add(el);
     return true;
   };
@@ -140,7 +140,7 @@
     const go = [];
     for (const el of __lazyPending) {
       if (!el.isConnected) { __lazyPending.delete(el); continue; }
-      const eager = __s_toLowerCase(__s_trim(String(__ptGetA(el, 'loading') || ''))) !== 'lazy';
+      const eager = __s_toLowerCase(__s_trim(String(__ptGetL(el, 'loading') || ''))) !== 'lazy';
       const b = eager ? null : __boxOf(el);
       if (!eager) {
         if (!b) continue;
@@ -230,8 +230,8 @@
     if (node.__ptType !== ELEMENT_NODE && node.__ptType !== TEXT_NODE) return null;
     const slots = __slotsIn(root);
     if (root.__ptSlotAssignment === 'manual') { for (const sl of slots) if (sl.__ptManual && __s_includes(sl.__ptManual, node)) return sl; return null; }
-    const name = node.__ptType === ELEMENT_NODE ? (__ptGetA(node, 'slot') || '') : '';
-    for (const sl of slots) if ((__ptGetA(sl, 'name') || '') === name) return sl;
+    const name = node.__ptType === ELEMENT_NODE ? (__ptGetL(node, 'slot') || '') : '';
+    for (const sl of slots) if ((__ptGetL(sl, 'name') || '') === name) return sl;
     return null;
   }
   function __slotAssigned(slot) {
@@ -290,9 +290,9 @@
   const __metaHints = [];
   const __metaSeen = new WeakSet();
   const __noteMeta = (n) => {
-    if (__metaSeen.has(n) || __s_toLowerCase(String(__ptGetA(n, 'http-equiv') || '')) !== 'accept-ch') return;
+    if (__metaSeen.has(n) || __s_toLowerCase(String(__ptGetL(n, 'http-equiv') || '')) !== 'accept-ch') return;
     __metaSeen.add(n);
-    const v = __ptGetA(n, 'content');
+    const v = __ptGetL(n, 'content');
     if (v) __metaHints.push(String(v));
   };
   // The parser builds the document without the connect path: the first
@@ -336,10 +336,10 @@
     if (named) for (let i = 0; i < arr.length; i++) {
       const e = arr[i];
       if (!e || e.__ptType !== ELEMENT_NODE) continue;
-      const id = __ptGetA(e, 'id');
+      const id = __ptGetL(e, 'id');
       if (id) __collectionName(list, id, e);
       if (e.__ptNS === undefined || e.__ptNS === 'http://www.w3.org/1999/xhtml') {
-        const name = __ptGetA(e, 'name');
+        const name = __ptGetL(e, 'name');
         if (name) __collectionName(list, name, e);
       }
     }
@@ -476,7 +476,7 @@
     namedItem(n) {
       for (let i = 0; i < this.length; i++) {
         const e = this[i];
-        if (e && (e.id === n || (e.getAttribute && __ptGetA(e, 'name') === n))) return e;
+        if (e && (e.id === n || (e.getAttribute && __ptGetL(e, 'name') === n))) return e;
       }
       return null;
     },
@@ -499,7 +499,7 @@
       const found = [];
       for (let i = 0; i < this.length; i++) {
         const e = this[i];
-        if (e && (e.id === n || (e.getAttribute && __ptGetA(e, 'name') === n))) found.push(e);
+        if (e && (e.id === n || (e.getAttribute && __ptGetL(e, 'name') === n))) found.push(e);
       }
       if (!found.length) return null;
       return found.length === 1 ? found[0] : __collection(found);
@@ -535,8 +535,8 @@
   // 100vw), the smallest density not below the ratio, else the largest; src
   // counts as 1x when srcset has no 1x.
   function __imgSource(el) {
-    const src = __ptGetA(el, 'src') || '';
-    const set = __ptGetA(el, 'srcset');
+    const src = __ptGetL(el, 'src') || '';
+    const set = __ptGetL(el, 'srcset');
     if (!set) return src;
     const vw = (globalThis.innerWidth | 0) || 1, dpr = globalThis.devicePixelRatio || 1;
     const cands = [];
@@ -716,7 +716,7 @@
   // interface, not a literal with methods.
   const __tokenListProto = {
     get [Symbol.toStringTag]() { return 'DOMTokenList'; },
-    get value() { return __ptGetA(this.__ptEl, 'class') || ''; },
+    get value() { return __ptGetL(this.__ptEl, 'class') || ''; },
     set value(v) { __ptSetA(this.__ptEl, 'class', String(v)); },
     // Indices follow the attribute: an array iterator reads `length` at
     // each step.
@@ -746,7 +746,7 @@
   // Refilled only when the attribute changed since the last fill.
   const __tokenSeen = new WeakMap();
   function __tokenFill(list) {
-    const raw = __ptGetA(list.__ptEl, 'class') || '';
+    const raw = __ptGetL(list.__ptEl, 'class') || '';
     const seen = __tokenSeen.get(list);
     if (seen && seen.raw === raw) return seen.t;
     const t = list.__ptTokens(), prev = seen ? seen.t.length : 0;
@@ -762,7 +762,7 @@
       list = Object.create(proto);
       Object.defineProperty(list, '__ptEl', { value: el });
       Object.defineProperty(list, '__ptTokens', {
-        value: () => __s_split(__ptGetA(el, 'class') || '', /\s+/).filter(Boolean),
+        value: () => __s_split(__ptGetL(el, 'class') || '', /\s+/).filter(Boolean),
       });
       Object.defineProperty(el, '__ptTokenList', { value: list, enumerable: false, writable: true });
     }
@@ -1765,7 +1765,7 @@
       const k = this.__ptKids.filter((n) => n.__ptType === ELEMENT_NODE);
       return k.length ? k[k.length - 1] : null;
     }
-    getElementById(id) { const want = String(id); return firstMatch(this, (e) => __ptGetA(e, 'id') === want); }
+    getElementById(id) { const want = String(id); return firstMatch(this, (e) => __ptGetL(e, 'id') === want); }
     querySelector(sel) {
       __needArgs(arguments.length, 1, 'querySelector', this.constructor && this.constructor.name || 'Element');
       return queryFirst(this, __checkSelector(sel, 'querySelector', this.constructor && this.constructor.name || 'Element'));
@@ -1838,7 +1838,7 @@
     get styleSheets() { return __styleSheetList(__sheetOwners(this)); }
     get adoptedStyleSheets() { return this.__ptAdopted || (this.__ptAdopted = []); }
     set adoptedStyleSheets(v) { this.__ptAdopted = v; }
-    getElementById(id) { const want = String(id); return firstMatch(this, (e) => __ptGetA(e, 'id') === want); }
+    getElementById(id) { const want = String(id); return firstMatch(this, (e) => __ptGetL(e, 'id') === want); }
     getElementsByTagName(t) { return __collection(__tags(this, t)); }
     getElementsByClassName(c) { return __collection(__byClass(this, c)); }
     querySelector(sel) {
@@ -2117,9 +2117,9 @@
     }
     get attributes() { return __namedNodeMap(this); }
 
-    get id() { return __ptGetA(this, 'id') || ''; }
+    get id() { return __ptGetL(this, 'id') || ''; }
     set id(v) { __ptSetA(this, 'id', v); }
-    get className() { return __ptGetA(this, 'class') || ''; }
+    get className() { return __ptGetL(this, 'class') || ''; }
     set className(v) { __ptSetA(this, 'class', v); }
     get classList() { return __tokenList(this); }
     get dataset() { return makeDataset(this); }
@@ -2160,7 +2160,7 @@
       __imgCurrent(this, url, later);
       Object.defineProperty(this, '__ptImgAt', { value: url, configurable: true, enumerable: false });
       Object.defineProperty(this, '__ptImgDone', { value: false, writable: true, configurable: true, enumerable: false });
-      if (__s_toLowerCase(String(__ptGetA(this, 'loading') || '')) !== 'lazy') this.__ptHoldLoad();
+      if (__s_toLowerCase(String(__ptGetL(this, 'loading') || '')) !== 'lazy') this.__ptHoldLoad();
       if (__s_slice(url, 0, 5) === 'data:' || __s_slice(url, 0, 5) === 'blob:') {
         this.__ptImgDone = true;
         // Not an image (`data:,x`, a text blob): Chrome fires `error`.
@@ -2192,7 +2192,7 @@
       // In the document an image starts Medium; one made by script, Low. With
       // `crossorigin` it is a CORS load: an answer that does not allow this
       // origin is an `error`.
-      const co = __ptGetA(this, 'crossorigin');
+      const co = __ptGetL(this, 'crossorigin');
       const corsCreds = co === null ? null : (__s_toLowerCase(__s_trim(co)) === 'use-credentials' ? 'include' : 'same-origin');
       __pt_subresource(url, corsCreds ? (this.isConnected ? 'image-cors' : 'image-cors-low') : (this.isConnected ? 'image' : 'image-low'), null, corsCreds).then(
         () => { this.__ptImgDone = true; this.__ptFireLoad(!(globalThis.__pt_imageIsBad && __pt_imageIsBad(url))); },
@@ -2216,7 +2216,7 @@
     // The element's load delays the document's until its own event has fired.
     __ptHoldLoad() {
       if (this.__ptLoadRel) return;
-      const what = this.localName + ' ' + (__ptGetA(this, 'src') || __ptGetA(this, 'href') || '');
+      const what = this.localName + ' ' + (__ptGetL(this, 'src') || __ptGetL(this, 'href') || '');
       Object.defineProperty(this, '__ptLoadRel', { value: __holdLoad(what), writable: true, configurable: true, enumerable: false });
     }
     __ptReleaseLoad() {
@@ -2229,7 +2229,7 @@
     get text() {
       const t = this.tagName;
       if (t === 'SCRIPT' || t === 'TITLE' || t === 'OPTION' || t === 'A') return this.textContent || '';
-      return __ptGetA(this, 'text');
+      return __ptGetL(this, 'text');
     }
     set text(v) {
       if (this.__ptLocal === 'script') v = __pt_ttSink('TrustedScript', 'HTMLScriptElement text', v, "Failed to set the 'text' property on 'HTMLScriptElement'");
@@ -2240,7 +2240,7 @@
     // `srcdoc` is a document written in the attribute: no URL, reflected as is.
     // Assigning it after insertion means a new document in this window, like a
     // navigation.
-    get srcdoc() { const v = __ptGetA(this, 'srcdoc'); return v === null ? '' : v; }
+    get srcdoc() { const v = __ptGetL(this, 'srcdoc'); return v === null ? '' : v; }
     set srcdoc(v) {
       if (this.__ptLocal === 'iframe') v = __pt_ttSink('TrustedHTML', 'HTMLIFrameElement srcdoc', v, "Failed to set the 'srcdoc' property on 'HTMLIFrameElement'");
       __csp.ttSkip = true;
@@ -2251,9 +2251,9 @@
         if (w && typeof w.__pt_writeDocument === 'function') w.__pt_writeDocument(String(v));
       } catch (e) {}
     }
-    get sandbox() { return __ptGetA(this, 'sandbox') || ''; }
+    get sandbox() { return __ptGetL(this, 'sandbox') || ''; }
     set sandbox(v) { __ptSetA(this, 'sandbox', v); }
-    get allow() { return __ptGetA(this, 'allow') || ''; }
+    get allow() { return __ptGetL(this, 'allow') || ''; }
     set allow(v) { __ptSetA(this, 'allow', v); }
     get href() { return this.__ptUrlAttr('href'); }
     set href(v) {
@@ -2263,13 +2263,13 @@
     }
 
     __ptLoadLink() {
-      const rel = __s_toLowerCase(String(__ptGetA(this, 'rel') || ''));
+      const rel = __s_toLowerCase(String(__ptGetL(this, 'rel') || ''));
       // Kinds the document loads. Icons are the browser's (it asks for them
       // after load, see the engine), `apple-touch-icon` is not fetched by
       // desktop Chrome, and the rest (`alternate`, `canonical`,
       // `dns-prefetch`) make no request.
       if (!/^(stylesheet|preload|prefetch|modulepreload|manifest|prerender)$/.test(rel)) return;
-      const raw = __ptGetA(this, 'href');
+      const raw = __ptGetL(this, 'href');
       if (!raw) return;
       let url = raw;
       try { url = new URL(raw, document.baseURI || location.href).href; } catch (e) {}
@@ -2302,7 +2302,7 @@
       }
       if (__s_slice(url, 0, 5) === 'blob:' || typeof globalThis.__pt_subresource !== 'function') return;
       // The destination on the wire; resource timing names all of them `link`.
-      const as = __s_toLowerCase(String(__ptGetA(this, 'as') || ''));
+      const as = __s_toLowerCase(String(__ptGetL(this, 'as') || ''));
       const kind = rel === 'stylesheet' ? 'stylesheet'
         : rel === 'modulepreload' ? 'link-module'
         : rel === 'prefetch' ? 'prefetch'
@@ -2314,7 +2314,7 @@
       // they measure an unstyled page (Turnstile's api.js reported the
       // wrapper at the right edge instead of centred).
       // A sheet for another medium (`media="print"`, the async-CSS trick) blocks nothing.
-      const media = __ptGetA(this, 'media');
+      const media = __ptGetL(this, 'media');
       const blocking = rel === 'stylesheet' && !document.__ptCurScript
         && this.ownerDocument === document && document.__ptReady === 'loading'
         && (!media || __mediaApplies(media));
@@ -2415,7 +2415,7 @@
     __ptLinkURL() {
       const tag = this.__ptLocal;
       if (tag !== 'a' && tag !== 'area') return undefined;
-      const raw = __ptGetA(this, 'href');
+      const raw = __ptGetL(this, 'href');
       if (raw == null) return undefined;
       const base = (globalThis.location && location.href) || 'about:blank';
       try { return new URL(raw, base); } catch (e) { return undefined; }
@@ -2430,9 +2430,9 @@
     // Form: `method`/`enctype` are enumerated, `elements` are its fields,
     // `submit()` goes to the action URL without an event, `requestSubmit()`
     // after a submit event. The Cloudflare interstitial submits a form.
-    get method() { const m = __s_toLowerCase(String(__ptGetA(this, 'method') || '')); return m === 'post' ? 'post' : m === 'dialog' ? 'dialog' : 'get'; }
+    get method() { const m = __s_toLowerCase(String(__ptGetL(this, 'method') || '')); return m === 'post' ? 'post' : m === 'dialog' ? 'dialog' : 'get'; }
     set method(v) { __ptSetA(this, 'method', v); }
-    get enctype() { const e = __s_toLowerCase(String(__ptGetA(this, 'enctype') || '')); return e === 'multipart/form-data' || e === 'text/plain' ? e : 'application/x-www-form-urlencoded'; }
+    get enctype() { const e = __s_toLowerCase(String(__ptGetL(this, 'enctype') || '')); return e === 'multipart/form-data' || e === 'text/plain' ? e : 'application/x-www-form-urlencoded'; }
     set enctype(v) { __ptSetA(this, 'enctype', v); }
     get elements() {
       const out = [];
@@ -2453,8 +2453,8 @@
         let skip = false;
         for (let p = el.__ptParent; p && !skip; p = p.__ptParent) if (p.__ptLocal === 'datalist') skip = true;
         if (skip) continue;
-        const type = tag === 'input' ? __inputType(el) : tag === 'button' ? __s_toLowerCase(String(__ptGetA(el, 'type') || 'submit')) : '';
-        const name = __ptGetA(el, 'name');
+        const type = tag === 'input' ? __inputType(el) : tag === 'button' ? __s_toLowerCase(String(__ptGetL(el, 'type') || 'submit')) : '';
+        const name = __ptGetL(el, 'name');
         if (tag === 'button' || (tag === 'input' && (type === 'submit' || type === 'button' || type === 'reset' || type === 'image'))) {
           if (el !== submitter) continue;
           if (type === 'image') { const pre = name ? name + '.' : ''; pairs.push([pre + 'x', '0'], [pre + 'y', '0']); continue; }
@@ -2478,11 +2478,11 @@
           if (type === 'hidden' && __s_toLowerCase(name) === '_charset_') { pairs.push([name, 'UTF-8']); continue; }
         }
         pairs.push([name, String(el.value == null ? '' : el.value)]);
-        const dirname = __ptGetA(el, 'dirname');
+        const dirname = __ptGetL(el, 'dirname');
         if (dirname && (tag === 'textarea' || /^(text|search|tel|url|email|password|submit|reset|button|hidden)$/.test(type))) {
           let dir = 'ltr';
           for (let p = el; p && p.__ptType === ELEMENT_NODE; p = p.__ptParent) {
-            const d = __s_toLowerCase(String(__ptGetA(p, 'dir') || ''));
+            const d = __s_toLowerCase(String(__ptGetL(p, 'dir') || ''));
             if (d === 'rtl' || d === 'ltr') { dir = d; break; }
           }
           pairs.push([dirname, dir]);
@@ -2499,7 +2499,7 @@
     __ptEntryList(submitter, fd) {
       if (submitter !== undefined && submitter !== null) {
         if (submitter.__ptType !== ELEMENT_NODE) throw __pt_mkErr(TypeError, "Failed to construct 'FormData': parameter 2 is not of type 'HTMLElement'.");
-        const tag = submitter.__ptLocal, type = tag === 'input' ? __inputType(submitter) : __s_toLowerCase(String(__ptGetA(submitter, 'type') || 'submit'));
+        const tag = submitter.__ptLocal, type = tag === 'input' ? __inputType(submitter) : __s_toLowerCase(String(__ptGetL(submitter, 'type') || 'submit'));
         if (!((tag === 'button' && type === 'submit') || (tag === 'input' && (type === 'submit' || type === 'image')))) throw __pt_mkErr(TypeError, "Failed to construct 'FormData': The specified element is not a submit button.");
         if (submitter.form !== this) throw __pt_mkErr(globalThis.DOMException || Error, "Failed to construct 'FormData': The specified element is not owned by this form element.", 'NotFoundError');
       }
@@ -2510,7 +2510,7 @@
       const method = __formGet(this, 'method');
       if (method === 'dialog') return;
       let action = __formGet(this, 'action');
-      try { if (submitter && __ptHasA(submitter, 'formaction')) action = new URL(__ptGetA(submitter, 'formaction'), (this.__ptDoc || document).baseURI).href; } catch (e) {}
+      try { if (submitter && __ptHasA(submitter, 'formaction')) action = new URL(__ptGetL(submitter, 'formaction'), (this.__ptDoc || document).baseURI).href; } catch (e) {}
       const pairs = this.__ptFormData(submitter).map(([k, v]) => [k, typeof v === 'string' ? v : String(v && v.name || '')]);
       const enc = (s) => __s_replace(__s_replace(encodeURIComponent(s), /%20/g, '+'), /[!'()~]/g, (c) => '%' + __s_toUpperCase(__s_charCodeAt(c, 0).toString(16)));
       const query = pairs.map(([k, v]) => enc(k) + '=' + enc(v)).join('&');
@@ -2521,16 +2521,16 @@
       }
       // Where the response goes: `formtarget`, `target`, then `<base target>`.
       // Only this window (or the top, which it is for the page) navigates.
-      let target = submitter && __ptHasA(submitter, 'formtarget') ? __ptGetA(submitter, 'formtarget') : __ptGetA(this, 'target');
+      let target = submitter && __ptHasA(submitter, 'formtarget') ? __ptGetL(submitter, 'formtarget') : __ptGetL(this, 'target');
       if (!target) {
         const base = __docTags(__formGet(this, 'ownerDocument') || document, 'base').find((b) => __ptHasA(b, 'target'));
-        target = base ? __ptGetA(base, 'target') : '';
+        target = base ? __ptGetL(base, 'target') : '';
       }
       const kw = __s_toLowerCase(target || '');
       if (kw && kw !== '_self' && kw !== '_top' && kw !== '_parent') {
         // A frame of that name loads the response; the page stays. A new window
         // (`_blank`, an unknown name) without a user's click is a blocked popup.
-        const frame = kw === '_blank' ? null : __docTags(__formGet(this, 'ownerDocument') || document, 'iframe').find((f) => __ptGetA(f, 'name') === target);
+        const frame = kw === '_blank' ? null : __docTags(__formGet(this, 'ownerDocument') || document, 'iframe').find((f) => __ptGetL(f, 'name') === target);
         if (!frame) return;
         if (method === 'post') frame.__ptNavigate(action, 'POST', query, 'application/x-www-form-urlencoded');
         else frame.__ptNavigate(getUrl, 'GET', null, '');
@@ -2559,39 +2559,39 @@
     }
 
     // Plain string/boolean reflections a page can read back off an element.
-    get rel() { return __ptGetA(this, 'rel') || ''; }
+    get rel() { return __ptGetL(this, 'rel') || ''; }
     set rel(v) { __ptSetA(this, 'rel', v); }
-    get target() { return __ptGetA(this, 'target') || ''; }
+    get target() { return __ptGetL(this, 'target') || ''; }
     set target(v) { __ptSetA(this, 'target', v); }
-    get alt() { return __ptGetA(this, 'alt') || ''; }
+    get alt() { return __ptGetL(this, 'alt') || ''; }
     set alt(v) { __ptSetA(this, 'alt', v); }
-    get integrity() { return __ptGetA(this, 'integrity') || ''; }
+    get integrity() { return __ptGetL(this, 'integrity') || ''; }
     set integrity(v) { __ptSetA(this, 'integrity', v); }
     // HTMLElement reflections: `dir` (enumerated), `lang`, `title`,
     // `accessKey`. The Cloudflare interstitial sets
     // `document.documentElement.dir`, and the DOM snapshot sees it.
-    get dir() { const v = __s_toLowerCase(String(__ptGetA(this, 'dir') || '')); return v === 'ltr' || v === 'rtl' || v === 'auto' ? v : ''; }
+    get dir() { const v = __s_toLowerCase(String(__ptGetL(this, 'dir') || '')); return v === 'ltr' || v === 'rtl' || v === 'auto' ? v : ''; }
     set dir(v) { __ptSetA(this, 'dir', v); }
-    get lang() { return __ptGetA(this, 'lang') || ''; }
+    get lang() { return __ptGetL(this, 'lang') || ''; }
     set lang(v) { __ptSetA(this, 'lang', v); }
-    get title() { return __ptGetA(this, 'title') || ''; }
+    get title() { return __ptGetL(this, 'title') || ''; }
     set title(v) { __ptSetA(this, 'title', v); }
-    get accessKey() { return __ptGetA(this, 'accesskey') || ''; }
+    get accessKey() { return __ptGetL(this, 'accesskey') || ''; }
     set accessKey(v) { __ptSetA(this, 'accesskey', v); }
     // Chrome hides a header-CSP nonce: the attribute reads empty, the value
     // lives only in the `nonce` property.
-    get nonce() { return this.__ptNonce !== undefined ? this.__ptNonce : (__ptGetA(this, 'nonce') || ''); }
+    get nonce() { return this.__ptNonce !== undefined ? this.__ptNonce : (__ptGetL(this, 'nonce') || ''); }
     set nonce(v) { this.__ptNonce = String(v); }
     __ptHideNonce() {
       if (!__csp.headerDelivered) return;
-      const v = __ptGetA(this, 'nonce');
+      const v = __ptGetL(this, 'nonce');
       if (v === null || v === '') return;
       this.__ptNonce = v;
       this.__ptAttrs.set('nonce', '');
     }
-    get crossOrigin() { return __ptHasA(this, 'crossorigin') ? (__ptGetA(this, 'crossorigin') || 'anonymous') : null; }
+    get crossOrigin() { return __ptHasA(this, 'crossorigin') ? (__ptGetL(this, 'crossorigin') || 'anonymous') : null; }
     set crossOrigin(v) { __ptSetA(this, 'crossorigin', v); }
-    get referrerPolicy() { return __ptGetA(this, 'referrerpolicy') || ''; }
+    get referrerPolicy() { return __ptGetL(this, 'referrerpolicy') || ''; }
     set referrerPolicy(v) { __ptSetA(this, 'referrerpolicy', v); }
     get async() { return __ptHasA(this, 'async'); }
     set async(v) { v ? __ptSetA(this, 'async', '') : __ptDelA(this, 'async'); }
@@ -2601,24 +2601,24 @@
     // Vite builds serve their legacy half.
     get noModule() { return __ptHasA(this, 'nomodule'); }
     set noModule(v) { v ? __ptSetA(this, 'nomodule', '') : __ptDelA(this, 'nomodule'); }
-    get hreflang() { return __ptGetA(this, 'hreflang') || ''; }
+    get hreflang() { return __ptGetL(this, 'hreflang') || ''; }
     set hreflang(v) { __ptSetA(this, 'hreflang', v); }
-    get content() { return __ptGetA(this, 'content') || ''; }
+    get content() { return __ptGetL(this, 'content') || ''; }
     set content(v) { __ptSetA(this, 'content', v); }
-    get httpEquiv() { return __ptGetA(this, 'http-equiv') || ''; }
+    get httpEquiv() { return __ptGetL(this, 'http-equiv') || ''; }
     set httpEquiv(v) { __ptSetA(this, 'http-equiv', v); }
-    get loading() { return __ptGetA(this, 'loading') || 'auto'; }
+    get loading() { return __ptGetL(this, 'loading') || 'auto'; }
     set loading(v) { __ptSetA(this, 'loading', v); }
-    get maxLength() { const v = parseInt(__ptGetA(this, 'maxlength'), 10); return Number.isFinite(v) ? v : -1; }
+    get maxLength() { const v = parseInt(__ptGetL(this, 'maxlength'), 10); return Number.isFinite(v) ? v : -1; }
     set maxLength(v) { __ptSetA(this, 'maxlength', String(v)); }
-    get minLength() { const v = parseInt(__ptGetA(this, 'minlength'), 10); return Number.isFinite(v) ? v : -1; }
+    get minLength() { const v = parseInt(__ptGetL(this, 'minlength'), 10); return Number.isFinite(v) ? v : -1; }
     set minLength(v) { __ptSetA(this, 'minlength', String(v)); }
-    get defaultValue() { return __ptGetA(this, 'value') || ''; }
+    get defaultValue() { return __ptGetL(this, 'value') || ''; }
     set defaultValue(v) { __ptSetA(this, 'value', v); }
     // Fields taking part in form validation: `true` on an enabled button or
     // field; pages read it.
     get willValidate() {
-      const t = __s_toLowerCase(String(__ptGetA(this, 'type') || ''));
+      const t = __s_toLowerCase(String(__ptGetL(this, 'type') || ''));
       if (this.__ptLocal !== 'input' && this.__ptLocal !== 'textarea' && this.__ptLocal !== 'select') return undefined;
       return !__ptHasA(this, 'disabled') && !__ptHasA(this, 'readonly')
              && t !== 'hidden' && t !== 'button' && t !== 'reset';
@@ -2627,7 +2627,7 @@
     // `DOMTokenList`, and pages read `length` and iterate.
     get relList() { return makeClassList(this, 'rel'); }
     get sandbox() { return makeClassList(this, 'sandbox'); }
-    get htmlFor() { return __ptGetA(this, 'for') || ''; }
+    get htmlFor() { return __ptGetL(this, 'for') || ''; }
     set htmlFor(v) { __ptSetA(this, 'for', v); }
 
     get children() { return __collection(this.__ptKids.filter(n => n.__ptType === ELEMENT_NODE)); }
@@ -2717,7 +2717,7 @@
     __ptRealmWindow() {
       if (this.__ptLocal !== 'iframe' || !this.isConnected) return null;
       if (this.__ptRealm) return this.__ptRealm;
-      const src = __ptGetA(this, 'src');
+      const src = __ptGetL(this, 'src');
       if (src && src !== 'about:blank') return null;
       if (typeof globalThis.__pt_makeRealm !== 'function') return null;
       const w = globalThis.__pt_makeRealm();
@@ -2799,7 +2799,7 @@
       // An empty window has html/head/body, and pages write into it. `srcdoc`
       // goes the same way.
       try {
-        const markup = __ptGetA(this, 'srcdoc');
+        const markup = __ptGetL(this, 'srcdoc');
         // Trace NOKK_TRACE_SRCDOC=1: srcdoc frame markup to the parent console.
         if (globalThis.__pt_srcdocTrace && markup != null) { try { (globalThis.__pt_parentConsole || console).error('[srcdoc] ' + __s_slice(String(markup), 0, 4000)); } catch (e) {} }
         // A srcdoc frame's URL is about:srcdoc.
@@ -2814,13 +2814,13 @@
     // re-inserted element from running again.
     __ptRunScript() {
       if (this.__ptRan || this.__ptLocal !== 'script') return;
-      const type = __s_trim(__s_toLowerCase(String(__ptGetA(this, 'type') || '')));
+      const type = __s_trim(__s_toLowerCase(String(__ptGetL(this, 'type') || '')));
       // Anything that is not classic JS — a JSON island, a template, an importmap
       // — is data the page reads itself, not code to run.
       if (type && !/^(text|application)\/(java|ecma)script$|^module$/.test(type)) return;
       // `nomodule` is for browsers without modules; we have modules, so skip.
       if (type !== 'module' && __ptHasA(this, 'nomodule')) return;
-      const src = __ptGetA(this, 'src');
+      const src = __ptGetL(this, 'src');
       // Nothing to run *yet*: an element appended empty starts when its `src`
       // arrives, so the flag must not be set until there is something to do.
       if (!src && !this.textContent) return;
@@ -2876,7 +2876,7 @@
 
     __ptConnectFrame() {
       if (this.__ptFrameId || this.__ptLocal !== 'iframe') return;
-      const src = __ptGetA(this, 'src');
+      const src = __ptGetL(this, 'src');
       // `about:blank` is not fetched: it is the same initial empty document as
       // a frame without src, and its realm is ready at once. Pages do
       // `f.src='about:blank'; body.appendChild(f); f.contentWindow.eval(…)` to
@@ -2885,7 +2885,7 @@
       if (blank) {
         // A `srcdoc` frame loads as soon as it is in the document, without
         // waiting for `contentWindow` to be read.
-        if (src || __ptGetA(this, 'srcdoc') !== null) { try { this.__ptRealmWindow(); } catch (e) {} }
+        if (src || __ptGetL(this, 'srcdoc') !== null) { try { this.__ptRealmWindow(); } catch (e) {} }
         // An empty document loads too: Chrome fires `load`, and pages wait for
         // `iframe.onload`.
         if (!this.__ptBlankLoaded) {
@@ -2894,7 +2894,7 @@
           // fires right away, in the same task. The challenge inserts a
           // sandbox, waits for load, grabs the window and removes the frame in
           // one turn. A srcdoc frame is parsed and loads on the next turn.
-          if (__ptGetA(this, 'srcdoc') === null) { try { this.__ptFireLoad(true); } catch (e) {} }
+          if (__ptGetL(this, 'srcdoc') === null) { try { this.__ptFireLoad(true); } catch (e) {} }
           else __pt_soon(() => { try { this.__ptFireLoad(true); } catch (e) {} });
         }
         return;
@@ -2912,7 +2912,7 @@
       __frames.set(id, st);
       let abs = String(src);
       try { abs = new URL(abs, (this.ownerDocument || document).baseURI).href; } catch (e) {}
-      __frameOps.push({ op: 'open', id, src: abs, name: __ptGetA(this, 'name') || '', w: box[0] || 300, h: box[1] || 150 });
+      __frameOps.push({ op: 'open', id, src: abs, name: __ptGetL(this, 'name') || '', w: box[0] || 300, h: box[1] || 150 });
     }
 
     // A form aimed at this frame (`target` = its name) navigates it, as `src`
@@ -2932,7 +2932,7 @@
       this.__ptHoldLoad();
       st.win = __frameWindow(id, st);
       __frames.set(id, st);
-      __frameOps.push({ op: 'open', id, src: String(url), name: __ptGetA(this, 'name') || '', w: box[0] || 300, h: box[1] || 150, method, body, contentType });
+      __frameOps.push({ op: 'open', id, src: String(url), name: __ptGetL(this, 'name') || '', w: box[0] || 300, h: box[1] || 150, method, body, contentType });
     }
 
     // Shadow DOM. A widget that draws itself into a shadow root — Cloudflare's
@@ -3119,7 +3119,7 @@
     // input/textarea typing works; harmless on other elements.
     get value() {
       if (this.__ptValue !== undefined) return this.__ptValue;
-      const v = __ptGetA(this, 'value');
+      const v = __ptGetL(this, 'value');
       if (v != null) return v;
       // A checkbox or radio button without a value is "on".
       return this.__ptLocal === 'input' && (__inputType(this) === 'checkbox' || __inputType(this) === 'radio') ? 'on' : '';
@@ -3131,7 +3131,7 @@
     // Playwright's fillability check).
     // An unknown `type` value reads back as `text`.
     get type() {
-      const t = __s_toLowerCase(__ptGetA(this, 'type') || '');
+      const t = __s_toLowerCase(__ptGetL(this, 'type') || '');
       if (this.tagName !== 'INPUT') return t;
       const KNOWN = ['button','checkbox','color','date','datetime-local','email','file','hidden',
                      'image','month','number','password','radio','range','reset','search','submit',
@@ -3143,14 +3143,14 @@
     set disabled(v) { if (v) __ptSetA(this, 'disabled', ''); else __ptDelA(this, 'disabled'); }
     get readOnly() { return __ptHasA(this, 'readonly'); }
     set readOnly(v) { if (v) __ptSetA(this, 'readonly', ''); else __ptDelA(this, 'readonly'); }
-    get name() { return __ptGetA(this, 'name') || ''; }
+    get name() { return __ptGetL(this, 'name') || ''; }
     set name(v) { __ptSetA(this, 'name', v); }
-    get placeholder() { return __ptGetA(this, 'placeholder') || ''; }
+    get placeholder() { return __ptGetL(this, 'placeholder') || ''; }
     // Reflected dimension attributes. Without these, `canvas.width = 200` would
     // create an *own* property on the element (real ones are prototype
     // accessors), which is exactly the tell we hide everywhere else.
     get width() {
-      const v = parseInt(__ptGetA(this, 'width'), 10);
+      const v = parseInt(__ptGetL(this, 'width'), 10);
       if (Number.isFinite(v)) return v;
       if (this.tagName === 'CANVAS') return 300;
       // Without the attribute an image's width is its intrinsic width.
@@ -3162,7 +3162,7 @@
       if (this.__ptCtxResize) this.__ptCtxResize();
     }
     get height() {
-      const v = parseInt(__ptGetA(this, 'height'), 10);
+      const v = parseInt(__ptGetL(this, 'height'), 10);
       if (Number.isFinite(v)) return v;
       if (this.tagName === 'CANVAS') return 150;
       return this.tagName === 'IMG' ? this.naturalHeight : 0;
@@ -3184,13 +3184,13 @@
       // Checking a radio button unchecks the others of its group: the same
       // name, the same form (or none, in the same tree).
       if (v && this.__ptLocal === 'input' && __inputType(this) === 'radio') {
-        const name = __ptGetA(this, 'name');
+        const name = __ptGetL(this, 'name');
         if (name) {
           const owner = this.form || null;
           let root = owner;
           if (!root) { root = this; while (root.__ptParent) root = root.__ptParent; }
           __walkTree(root, (k) => {
-            if (k !== this && k.__ptLocal === 'input' && k.__ptChecked !== false && __ptGetA(k, 'name') === name && __inputType(k) === 'radio' && (k.form || null) === owner && (k.__ptChecked || __ptHasA(k, 'checked'))) {
+            if (k !== this && k.__ptLocal === 'input' && k.__ptChecked !== false && __ptGetL(k, 'name') === name && __inputType(k) === 'radio' && (k.form || null) === owner && (k.__ptChecked || __ptHasA(k, 'checked'))) {
               k.__ptChecked = false;
               __markDirty(k);
             }
@@ -3207,7 +3207,7 @@
     // Reflects `contenteditable`, case-insensitively: "true" for an empty
     // value, "inherit" for none or an unknown one.
     get contentEditable() {
-      const a = __ptGetA(this, 'contenteditable');
+      const a = __ptGetL(this, 'contenteditable');
       if (a == null) return 'inherit';
       const v = __s_toLowerCase(String(a));
       return v === '' || v === 'true' ? 'true' : v === 'false' || v === 'plaintext-only' ? v : 'inherit';
@@ -3227,7 +3227,7 @@
       const doc = this.ownerDocument;
       if (doc && doc.__ptDesign) return true;
       for (let e = this; e && e.__ptType === ELEMENT_NODE; e = e.__ptParent) {
-        const a = __ptGetA(e, 'contenteditable');
+        const a = __ptGetL(e, 'contenteditable');
         if (a == null) continue;
         const v = __s_toLowerCase(String(a));
         if (v === '' || v === 'true' || v === 'plaintext-only') return true;
@@ -3384,10 +3384,10 @@
       // Documents from a string (DOMParser) are always UTF-8.
       if (this.__ptContentType) return 'UTF-8';
       for (const m of __docTags(this, 'meta')) {
-        const c = __ptGetA(m, 'charset');
+        const c = __ptGetL(m, 'charset');
         if (c) return __normEncoding(c);
-        if (/^content-type$/i.test(__ptGetA(m, 'http-equiv') || '')) {
-          const hit = /charset\s*=\s*"?([\w-]+)/i.exec(__ptGetA(m, 'content') || '');
+        if (/^content-type$/i.test(__ptGetL(m, 'http-equiv') || '')) {
+          const hit = /charset\s*=\s*"?([\w-]+)/i.exec(__ptGetL(m, 'content') || '');
           if (hit) return __normEncoding(hit[1]);
         }
       }
@@ -3450,7 +3450,7 @@
       if (memo && memo.seq === __layoutSeq && memo.fallback === fallback) return memo.base;
       let base = fallback;
       for (const b of __docTags(this, 'base')) {
-        const h = __ptGetA(b, 'href');
+        const h = __ptGetL(b, 'href');
         if (h == null) continue;
         try { base = new URL(String(h), fallback).href; } catch (e) {}
         break;
@@ -3580,7 +3580,7 @@
 
     // Walk from the document itself: <html> is a descendant too (otherwise
     // getElementsByTagName('*') was one short and an id on <html> was not found).
-    getElementById(id) { const want = String(id); return firstMatch(this, (e) => __ptGetA(e, 'id') === want); }
+    getElementById(id) { const want = String(id); return firstMatch(this, (e) => __ptGetL(e, 'id') === want); }
     getElementsByTagName(t) { return __collection(__tags(this, t)); }
     getElementsByClassName(c) { return __collection(__byClass(this, c)); }
     getElementsByName(n) {
@@ -4127,7 +4127,7 @@
   }
   const __ptOptOn = (o) => !!(o.__ptSelected != null ? o.__ptSelected : __ptHasA(o, 'selected'));
   const __ptOptEnabled = (o) => !__ptHasA(o, 'disabled') && !(o.__ptParent && o.__ptParent.__ptTag === 'OPTGROUP' && __ptHasA(o.__ptParent, 'disabled'));
-  const __ptDropDown = (sel) => !__ptHasA(sel, 'multiple') && !(parseInt(__ptGetA(sel, 'size'), 10) > 1);
+  const __ptDropDown = (sel) => !__ptHasA(sel, 'multiple') && !(parseInt(__ptGetL(sel, 'size'), 10) > 1);
   // The option a drop-down shows: the last one selected, else its first
   // enabled one.
   function __ptSelChosen(sel) {
@@ -4163,6 +4163,9 @@
   const __ptAttrHas = Element.prototype.hasAttribute;
   const __ptAttrDel = Element.prototype.removeAttribute;
   const __ptGetA = (el, n) => __ptAttrGet.call(el, n);
+  // A lowercase name the engine passes itself ('id', 'class'): the same answer
+  // as getAttribute without folding the name on every call.
+  const __ptGetL = (el, n) => { const v = el.__ptAttrs.get(n); return v === undefined ? null : v; };
   const __ptSetA = (el, n, v) => __ptAttrSet.call(el, n, v);
   const __ptHasA = (el, n) => __ptAttrHas.call(el, n);
   const __ptDelA = (el, n) => __ptAttrDel.call(el, n);
@@ -5757,8 +5760,8 @@
   // page sees no `getAttribute` or string calls after load.
   globalThis.__pt_metaRefresh = () => {
     for (const m of __docTags(document, 'meta')) {
-      if (__s_toLowerCase(__ptGetA(m, 'http-equiv') || '') !== 'refresh') continue;
-      const c = __ptGetA(m, 'content') || '';
+      if (__s_toLowerCase(__ptGetL(m, 'http-equiv') || '') !== 'refresh') continue;
+      const c = __ptGetL(m, 'content') || '';
       const i = __s_indexOf(__s_toLowerCase(c), 'url=');
       if (i < 0) continue;
       return __s_replace(__s_replace(__s_trim(__s_slice(c, i + 4)), /^['"]/, ''), /['"]$/, '');
@@ -5776,7 +5779,7 @@
       Object.defineProperty(owner, '__ptSheet', { value: sheet, writable: true, enumerable: false });
       __cssom.set(sheet, {
         owner, href: owner.__ptLocal === 'link' ? (owner.href || null) : null,
-        title: __ptGetA(owner, 'title'), media: __mediaList(__ptGetA(owner, 'media') || ''),
+        title: __ptGetL(owner, 'title'), media: __mediaList(__ptGetL(owner, 'media') || ''),
         parent: null, ownerRule: null, disabled: false, text: null, rules: [], list: null, imports: Promise.resolve(),
       });
     }
@@ -6108,7 +6111,7 @@
   function makeStyle(el) {
     let cachedText = null, cachedMap = new Map();
     const read = () => {
-      const text = String((el && el.getAttribute && __ptGetA(el, 'style')) || '');
+      const text = String((el && el.getAttribute && __ptGetL(el, 'style')) || '');
       if (text === cachedText) return cachedMap;
       const m = __parseStyleText(text);
       cachedText = text; cachedMap = m;
@@ -6192,9 +6195,9 @@
   function __ptHasSheet(e) {
     if (e.__ptLocal === 'style') return true;
     if (e.__ptLocal !== 'link') return false;
-    const rel = __s_split(__s_toLowerCase(String(__ptGetA(e, 'rel') || '')), /[\t\n\f\r ]+/);
+    const rel = __s_split(__s_toLowerCase(String(__ptGetL(e, 'rel') || '')), /[\t\n\f\r ]+/);
     if (__s_indexOf(rel, 'stylesheet') < 0 || __s_indexOf(rel, 'alternate') >= 0) return false;
-    return !!__s_trim(String(__ptGetA(e, 'href') || ''));
+    return !!__s_trim(String(__ptGetL(e, 'href') || ''));
   }
   /// Stylesheet owners in document order.
   function __sheetOwners(root) {
@@ -6332,8 +6335,12 @@
   const __tLocal = (n) => (e) => e.__ptLocal === n;
   const __tTag = (low, n) => (e) => e.__ptLocal === low || (e.__ptNS && e.__ptNS !== 'http://www.w3.org/1999/xhtml' && e.__ptLocal === n);
   // The attribute, not `e.id`: a page-visible getter behind a brand check.
-  const __tId = (n) => (e) => __ptGetA(e, 'id') === n;
-  const __tClass = (n) => (e) => { const set = __ptClassSet(e); return set !== null && set.has(n); };
+  const __tId = (n) => (e) => __ptGetL(e, 'id') === n;
+  // The raw attribute first: most elements fail on it without the class set.
+  const __tClass = (n) => (e) => {
+    const v = __ptGetL(e, 'class');
+    return v !== null && __s_includes(v, n) && __ptClassSet(e).has(n);
+  };
   const __tScope = (e, ctx) => !!(ctx && ctx.scope) && e === ctx.scope;
   const __tAll = (tests) => {
     const n = tests.length;
@@ -6514,7 +6521,12 @@
       }
       let never = false;
       for (let k = 0; k < comps.length; k++) if (comps[k] === __SEL_NEVER) never = true;
-      return { comps: comps.slice(), combs: combs.slice(), spec, lead, needH: need.length ? need.map(__bloomHash) : null, never };
+      // One of those tokens as a test, an id before a class: a query tries
+      // the selector only below an element that passes it.
+      let gate = null;
+      for (let k = 0; k < need.length && !gate; k++) if (need[k][0] === 'i') gate = __tId(__s_slice(need[k], 1));
+      for (let k = 0; k < need.length && !gate; k++) if (need[k][0] === 'c') gate = __tClass(__s_slice(need[k], 1));
+      return { comps: comps.slice(), combs: combs.slice(), spec, lead, needH: need.length ? need.map(__bloomHash) : null, never, gate };
     };
     const list = (relative) => {
       const out = [];
@@ -6568,7 +6580,7 @@
     const b = Int32Array.from(__ancBloom(p));
     __bloomAdd(b, 't' + __s_toLowerCase(String(p.__ptLocal || '')));
     if (p.__ptAttrs) for (const name of p.__ptAttrs.keys()) __bloomAdd(b, 'a' + __s_toLowerCase(String(name)));
-    const id = __ptGetA(p, 'id');
+    const id = __ptGetL(p, 'id');
     if (id) __bloomAdd(b, 'i' + id);
     const set = __ptClassSet(p);
     if (set) for (const c of set) if (c) __bloomAdd(b, 'c' + c);
@@ -6670,7 +6682,7 @@
   };
   const __FORM_CTL = new Set(['button', 'input', 'select', 'textarea', 'optgroup', 'option', 'fieldset']);
   const __TEXTISH = /^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number)$/;
-  const __inputType = (e) => __s_toLowerCase(String(__ptGetA(e, 'type') || 'text'));
+  const __inputType = (e) => __s_toLowerCase(String(__ptGetL(e, 'type') || 'text'));
   const __isDisabled = (e) => {
     if (!__FORM_CTL.has(e.__ptLocal)) return false;
     if (__ptHasA(e, 'disabled')) return true;
@@ -6786,7 +6798,7 @@
           if (e.__ptLocal === 'textarea') return !__ptHasA(e, 'readonly') && !__isDisabled(e);
           if (e.__ptLocal === 'input') return __TEXTISH.test(__inputType(e)) && !__ptHasA(e, 'readonly') && !__isDisabled(e);
           for (let p = e; p; p = __parentEl(p)) {
-            const v = __ptGetA(p, 'contenteditable');
+            const v = __ptGetL(p, 'contenteditable');
             if (v != null) return v !== 'false';
           }
           return false;
@@ -6804,7 +6816,7 @@
         const want = __s_toLowerCase(__s_replace(__s_trim(String(arg || '')), /^["']|["']$/g, ''));
         return { spec: B, test: (e) => {
           for (let p = e; p; p = __parentEl(p)) {
-            const v = __ptGetA(p, 'lang');
+            const v = __ptGetL(p, 'lang');
             if (v != null) { const l = __s_toLowerCase(v); return l === want || __s_startsWith(l, want + '-'); }
           }
           return false;
@@ -6814,7 +6826,7 @@
         const want = __s_toLowerCase(__s_trim(String(arg || '')));
         return { spec: B, test: (e) => {
           for (let p = e; p; p = __parentEl(p)) {
-            const v = __s_toLowerCase(String(__ptGetA(p, 'dir') || ''));
+            const v = __s_toLowerCase(String(__ptGetL(p, 'dir') || ''));
             if (v === 'ltr' || v === 'rtl') return v === want;
           }
           return want === 'ltr';
@@ -7040,18 +7052,76 @@
   function query(root, selector) {
     const results = [];
     const list = __selCompiled(selector);
-    if (list) {
-      const ctx = { scope: root };
-      walk(root, (e) => { if (__selAny(list, e, ctx)) results.push(e); });
-    }
+    if (list) __queryRun(root, list, results);
     results.item = (i) => results[i] || null;
     return results;
   }
   function queryFirst(root, selector) {
     const list = __selCompiled(selector);
-    if (!list) return null;
-    const ctx = { scope: root };
-    return firstMatch(root, (e) => __selAny(list, e, ctx));
+    return list ? __queryRun(root, list, null) : null;
+  }
+  // Elements below `root` matching `list` in tree order: all into `out`, or
+  // the first one when `out` is null. Bit k of a walk's `bits` says the
+  // subject's ancestors pass the gate of `list[k]` (only the first 30 are
+  // gated); the selector is not tried where they do not. The ancestors of
+  // `root` count, as the selector matches against the whole tree.
+  function __queryRun(root, list, out) {
+    const q = { list, gated: 0, ctx: { scope: root }, out, first: null };
+    let bits = 0;
+    for (let k = 0; k < list.length && k < 30; k++) {
+      const g = list[k].gate;
+      if (!g) continue;
+      q.gated |= 1 << k;
+      for (let a = root.__ptType === ELEMENT_NODE ? root : null; a; a = __parentEl(a)) if (g(a)) { bits |= 1 << k; break; }
+    }
+    __queryRec(q, root.__ptKids || __NO_NODES, bits, 0);
+    return q.first;
+  }
+  // -1 when the first match is found, else the bits for `e`'s children.
+  function __queryVisit(q, e, bits) {
+    const list = q.list, closed = q.gated & ~bits;
+    for (let k = 0; k < list.length; k++) {
+      if (k < 30 && (closed >> k) & 1) continue;
+      const cx = list[k];
+      if (__selMatchComplex(e, cx, cx.comps.length - 1, q.ctx)) {
+        if (q.out === null) { q.first = e; return -1; }
+        q.out.push(e);
+        break;
+      }
+    }
+    if (closed) {
+      const kids = e.__ptKids;
+      if (kids && kids.length) for (let k = 0; k < list.length && k < 30; k++) if (((closed >> k) & 1) && list[k].gate(e)) bits |= 1 << k;
+    }
+    return bits;
+  }
+  // Recursive like `walk`, an explicit stack below `__WALK_DEPTH`; true once
+  // the first match is found.
+  function __queryRec(q, kids, bits, depth) {
+    for (let i = 0; i < kids.length; i++) {
+      const e = kids[i];
+      if (e.__ptType !== ELEMENT_NODE) continue;
+      const b = __queryVisit(q, e, bits);
+      if (b < 0) return true;
+      const k = e.__ptKids;
+      if (k && k.length && (depth < __WALK_DEPTH ? __queryRec(q, k, b, depth + 1) : __queryDeep(q, e, b))) return true;
+    }
+    return false;
+  }
+  function __queryDeep(q, node, bits) {
+    const st = [node.__ptKids, 0, bits];
+    while (st.length) {
+      const top = st.length - 3;
+      const kids = st[top], i = st[top + 1];
+      if (i >= kids.length) { st.length = top; continue; }
+      st[top + 1] = i + 1;
+      const e = kids[i];
+      if (e.__ptType !== ELEMENT_NODE) continue;
+      const b = __queryVisit(q, e, st[top + 2]);
+      if (b < 0) return true;
+      if (e.__ptKids && e.__ptKids.length) st.push(e.__ptKids, 0, b);
+    }
+    return false;
   }
 
   // ---- HTML serialization (innerHTML getter) --------------------------------
@@ -7129,7 +7199,7 @@
   // string through a regex each time was two thirds of CPU on a heavy page.
   const __ptClassCache = new WeakMap();
   function __ptClassSet(e) {
-    const v = __ptGetA(e, 'class');
+    const v = __ptGetL(e, 'class');
     if (v == null) return null;
     let c = __ptClassCache.get(e);
     if (c === undefined || c.raw !== v) {
@@ -7147,12 +7217,12 @@
     for (let el = target; el && el.__ptType === 1; el = el.__ptParent) {
       const tag = el.__ptLocal;
       if ((tag === 'button' || tag === 'input') && __ptHasA(el, 'disabled')) return;
-      const btype = tag === 'button' ? __s_toLowerCase(String(__ptGetA(el, 'type') || 'submit'))
+      const btype = tag === 'button' ? __s_toLowerCase(String(__ptGetL(el, 'type') || 'submit'))
         : tag === 'input' ? __inputType(el) : null;
       if (btype === 'submit' || btype === 'image' || btype === 'reset') {
         if (tag === 'button' && btype !== 'submit' && btype !== 'reset') return;
         let f = el.__ptParent; while (f && f.__ptLocal !== 'form') f = f.__ptParent;
-        const formId = __ptGetA(el, 'form');
+        const formId = __ptGetL(el, 'form');
         if (formId && globalThis.document) f = document.getElementById(formId) || f;
         if (!f) return;
         const reset = __formGet(f, 'reset'), request = __formGet(f, 'requestSubmit');
@@ -7162,10 +7232,10 @@
       }
       if (tag === 'button') return;
       if ((tag === 'a' || tag === 'area') && __ptHasA(el, 'href')) {
-        const t = __s_toLowerCase(String(__ptGetA(el, 'target') || ''));
+        const t = __s_toLowerCase(String(__ptGetL(el, 'target') || ''));
         if (t && t !== '_self' && t !== '_top' && t !== '_parent') return;
         if (__ptHasA(el, 'download')) return;
-        const raw = String(__ptGetA(el, 'href'));
+        const raw = String(__ptGetL(el, 'href'));
         if (/^\s*javascript:/i.test(raw)) return;
         let url;
         try { url = new URL(raw, document.baseURI || location.href); } catch (e) { return; }
@@ -7665,7 +7735,7 @@
     globalThis.__pt_selSetLength = selSetLength;
     globalThis.__pt_selSetIndex = selSetIndex;
     // A select's `value` is the selected option's; option `selected`/`value`/`text`.
-    const optValue = (o) => { const v = __ptGetA(o, 'value'); return v != null ? String(v) : __s_trim(__s_replace(String(o.textContent || ''), /\s+/g, ' ')); };
+    const optValue = (o) => { const v = __ptGetL(o, 'value'); return v != null ? String(v) : __s_trim(__s_replace(String(o.textContent || ''), /\s+/g, ' ')); };
     defPair(SEL, 'value', function () {
       if (__ptDropDown(this)) { const o = __ptSelChosen(this); return o ? optValue(o) : ''; }
       const chosen = selOptions(this).filter(isSelected);
@@ -7691,7 +7761,7 @@
       const opts = selOptions(this);
       const multiple = __ptHasA(this, 'multiple');
       let chosen = opts.filter(isSelected);
-      if (!multiple) { if (chosen.length > 1) chosen = [chosen[chosen.length - 1]]; if (!chosen.length && opts.length && __ptGetA(this, 'size') == null) chosen = [opts[0]]; }
+      if (!multiple) { if (chosen.length > 1) chosen = [chosen[chosen.length - 1]]; if (!chosen.length && opts.length && __ptGetL(this, 'size') == null) chosen = [opts[0]]; }
       return __collection(chosen);
     });
     defPair(SEL, 'selectedIndex', function () {
@@ -7699,12 +7769,12 @@
       const multiple = __ptHasA(this, 'multiple');
       const chosen = opts.filter(isSelected);
       if (chosen.length) return __s_indexOf(opts, multiple ? chosen[0] : chosen[chosen.length - 1]);
-      return !multiple && opts.length && __ptGetA(this, 'size') == null ? 0 : -1;
+      return !multiple && opts.length && __ptGetL(this, 'size') == null ? 0 : -1;
     }, function (v) { selSetIndex(this, v); });
     defPair(SEL, 'length', function () { return selOptions(this).length; }, function (v) { selSetLength(this, v); });
     defGet(SEL, 'type', function () { return __ptHasA(this, 'multiple') ? 'select-multiple' : 'select-one'; });
     defFn(SEL, 'item', function item(i) { return selOptions(this)[i | 0] || null; });
-    defFn(SEL, 'namedItem', function namedItem(n) { return selOptions(this).find((o) => o.id === n || __ptGetA(o, 'name') === n) || null; });
+    defFn(SEL, 'namedItem', function namedItem(n) { return selOptions(this).find((o) => o.id === n || __ptGetL(o, 'name') === n) || null; });
     const DL = proto('HTMLDataListElement');
     defGet(DL, 'options', function () { const out = []; __walkTree(this, (n) => { if (isTag(n, 'option')) out.push(n); }); return __collection(out, true); });
     // Forms and their elements.
@@ -7713,7 +7783,7 @@
     // that id in the element's tree (or none); else the nearest form around
     // it in the same tree, not across a shadow root.
     const formOf = (el) => {
-      const id = __ptGetA(el, 'form');
+      const id = __ptGetL(el, 'form');
       if (id != null) {
         let root = el;
         while (root.__ptParent) root = root.__ptParent;
@@ -7721,7 +7791,7 @@
         while (top && top.__ptType === 11 && top.__ptHost) { top = top.__ptHost; while (top.__ptParent) top = top.__ptParent; }
         if (top && top.__ptType === 9) {
           let found = null;
-          __walkTree(root, (n) => { if (!found && n !== root && n.__ptType === ELEMENT_NODE && __ptGetA(n, 'id') === id) found = n; });
+          __walkTree(root, (n) => { if (!found && n !== root && n.__ptType === ELEMENT_NODE && __ptGetL(n, 'id') === id) found = n; });
           return found && isTag(found, 'form') ? found : null;
         }
       }
@@ -7735,7 +7805,7 @@
       while (root.__ptParent) root = root.__ptParent;
       __walkTree(root, (n) => {
         if (!n || n.__ptType !== ELEMENT_NODE || !LISTED.has(local(n))) return;
-        if (local(n) === 'input' && __s_toLowerCase(String(__ptGetA(n, 'type') || '')) === 'image') return;
+        if (local(n) === 'input' && __s_toLowerCase(String(__ptGetL(n, 'type') || '')) === 'image') return;
         if (formOf(n) === form) out.push(n);
       });
       return out;
@@ -7760,7 +7830,7 @@
     };
     const namesOf = (list) => {
       const m = new Map();
-      for (const el of list) { addName(m, __ptGetA(el, 'id'), el); addName(m, __ptGetA(el, 'name'), el); }
+      for (const el of list) { addName(m, __ptGetL(el, 'id'), el); addName(m, __ptGetL(el, 'name'), el); }
       return m;
     };
     const formMemo = new WeakMap(), pastNames = new WeakMap(), radioLists = new WeakMap(), controlLists = new WeakMap();
@@ -7967,10 +8037,10 @@
       if (!root) return out;
       __walkTree(root, (n) => {
         if (!isTag(n, 'label')) return;
-        const f = __ptGetA(n, 'for');
+        const f = __ptGetL(n, 'for');
         if (f != null) { if (f === el.id) out.push(n); return; }
         let found = null;
-        __walkTree(n, (m) => { if (!found && m !== n && m.__ptType === ELEMENT_NODE && LABELABLE.has(local(m)) && !(local(m) === 'input' && __s_toLowerCase(String(__ptGetA(m, 'type') || '')) === 'hidden')) found = m; });
+        __walkTree(n, (m) => { if (!found && m !== n && m.__ptType === ELEMENT_NODE && LABELABLE.has(local(m)) && !(local(m) === 'input' && __s_toLowerCase(String(__ptGetL(m, 'type') || '')) === 'hidden')) found = m; });
         if (found === el) out.push(n);
       });
       return out;
@@ -7979,7 +8049,7 @@
     for (const n of ['HTMLButtonElement', 'HTMLInputElement', 'HTMLMeterElement', 'HTMLOutputElement', 'HTMLProgressElement', 'HTMLSelectElement', 'HTMLTextAreaElement']) {
       const P = proto(n);
       defGet(P, 'labels', function () {
-        if (local(this) === 'input' && __s_toLowerCase(String(__ptGetA(this, 'type') || '')) === 'hidden') return null;
+        if (local(this) === 'input' && __s_toLowerCase(String(__ptGetL(this, 'type') || '')) === 'hidden') return null;
         return __staticNodeList(labelsOf(this));
       });
     }
@@ -7993,10 +8063,10 @@
     }
     const L = proto('HTMLLabelElement');
     defGet(L, 'control', function () {
-      const f = __ptGetA(this, 'for');
+      const f = __ptGetL(this, 'for');
       if (f != null) { const el = this.ownerDocument && this.ownerDocument.getElementById ? this.ownerDocument.getElementById(f) : null; return el && LABELABLE.has(local(el)) ? el : null; }
       let found = null;
-      __walkTree(this, (m) => { if (!found && m !== this && m.__ptType === ELEMENT_NODE && LABELABLE.has(local(m)) && !(local(m) === 'input' && __s_toLowerCase(String(__ptGetA(m, 'type') || '')) === 'hidden')) found = m; });
+      __walkTree(this, (m) => { if (!found && m !== this && m.__ptType === ELEMENT_NODE && LABELABLE.has(local(m)) && !(local(m) === 'input' && __s_toLowerCase(String(__ptGetL(m, 'type') || '')) === 'hidden')) found = m; });
       return found;
     });
     // Members that look reflected but are not, as in Chrome.
@@ -8025,7 +8095,7 @@
     // The rendered size: only an image button has one, and nothing renders.
     for (const k of ['width', 'height']) {
       defPair(proto('HTMLInputElement'), k,
-        function () { return __s_toLowerCase(String(__ptGetA(this, 'type') || '')) === 'image' ? (parseInt(__ptGetA(this, k), 10) >>> 0) || 0 : 0; },
+        function () { return __s_toLowerCase(String(__ptGetL(this, 'type') || '')) === 'image' ? (parseInt(__ptGetA(this, k), 10) >>> 0) || 0 : 0; },
         function (v) { __ptSetA(this, k, String(Number(v) >>> 0)); });
     }
     defPair(__mediaProto, 'preservesPitch',
@@ -8098,7 +8168,7 @@
         if (!(this instanceof HTMLImageElement)) throw __pt_mkErr(TypeError, 'Illegal invocation');
         const el = this;
         return new Promise((resolve, reject) => {
-          if (!__ptGetA(el, 'src')) {
+          if (!__ptGetL(el, 'src')) {
             reject(__pt_mkErr(globalThis.DOMException || Error, 'The source image cannot be decoded.', 'EncodingError'));
             return;
           }
@@ -8125,7 +8195,7 @@
     if (proto) {
       Object.defineProperty(proto, 'complete', {
         get() {
-          const src = __ptGetA(this, 'src');
+          const src = __ptGetL(this, 'src');
           if (!src) return true;
           return !!this.__ptImgDone;
         },
@@ -8292,7 +8362,7 @@
     };
     const outline = (el) => {
       const t = __s_toLowerCase(el.__ptLocal || '');
-      if (t === 'path') return pathPoints(__ptGetA(el, 'd'));
+      if (t === 'path') return pathPoints(__ptGetL(el, 'd'));
       if (t === 'line') return [[num(el, 'x1'), num(el, 'y1')], [num(el, 'x2'), num(el, 'y2')]];
       if (t === 'rect') { const x = num(el, 'x'), y = num(el, 'y'), w = num(el, 'width'), h = num(el, 'height');
         return [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]]; }
@@ -8301,7 +8371,7 @@
       if (t === 'ellipse') { const cx = num(el, 'cx'), cy = num(el, 'cy'), rx = num(el, 'rx'), ry = num(el, 'ry');
         return [[cx - rx, cy - ry], [cx + rx, cy + ry]]; }
       if (t === 'polyline' || t === 'polygon') {
-        const nums = __s_match(String(__ptGetA(el, 'points') || ''), /-?[\d.]+/g) || [];
+        const nums = __s_match(String(__ptGetL(el, 'points') || ''), /-?[\d.]+/g) || [];
         const pts = []; for (let k = 0; k + 1 < nums.length; k += 2) pts.push([+nums[k], +nums[k+1]]);
         return pts;
       }
@@ -8426,7 +8496,7 @@
     const __svgOwnMatrix = (n) => {
       let t = null;
       try { t = __cascadeFor(n).get('transform'); } catch (e) {}
-      if (t == null) t = __ptGetA(n, 'transform');
+      if (t == null) t = __ptGetL(n, 'transform');
       return __parseTransform(t);
     };
     const __svgOwnScale = (n) => {
@@ -8695,13 +8765,13 @@
     // The source the selection algorithm takes: `src`, else the first
     // `<source>` whose type can play.
     const pick = (el) => {
-      const src = __ptGetA(el, 'src');
+      const src = __ptGetL(el, 'src');
       if (src !== null) return src;
       for (const k of (el.__ptKids || [])) {
         if (k.__ptLocal !== 'source') continue;
-        const s2 = __ptGetA(k, 'src');
+        const s2 = __ptGetL(k, 'src');
         if (!s2) continue;
-        const type = __ptGetA(k, 'type');
+        const type = __ptGetL(k, 'type');
         if (type && canPlay(type) === '') continue;
         return s2;
       }
@@ -8718,7 +8788,7 @@
       const gen = ++s.gen;
       s.error = null; s.readyState = 0; s.currentSrc = ''; s.networkState = 3;
       const tag = el.__ptLocal;
-      const preload = __s_toLowerCase(String(__ptGetA(el, 'preload') || ''));
+      const preload = __s_toLowerCase(String(__ptGetL(el, 'preload') || ''));
       const holdRel = preload === 'none' ? null : __holdLoad(tag + ' ' + url);
       __ptLater(() => {
         if (s.gen !== gen) { if (holdRel) holdRel(); return; }
@@ -9155,7 +9225,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     try { Object.defineProperty(globalThis, '__pt_frameNameMap', { value: __nameMap, enumerable: false, configurable: true, writable: false }); } catch (e) {}
     globalThis.__pt_namedWindowProp = (name) => {
       if (typeof name !== 'string' || !name) return undefined;
-      for (const el of frameEls()) if (__ptGetA(el, 'name') === name) return windowOf(el) || undefined;
+      for (const el of frameEls()) if (__ptGetL(el, 'name') === name) return windowOf(el) || undefined;
       return undefined;
     };
     const __syncSlots = () => {
@@ -9171,7 +9241,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       for (let i = n; i < __slots; i++) { try { delete globalThis[String(i)]; } catch (e) {} }
       __slots = n;
       for (const k in __nameMap) delete __nameMap[k];
-      for (const el of frameEls()) { const nm = __ptGetA(el, 'name'); if (nm) __nameMap[nm] = true; }
+      for (const el of frameEls()) { const nm = __ptGetL(el, 'name'); if (nm) __nameMap[nm] = true; }
     };
     globalThis.__pt_syncFrameSlots = __syncSlots;
     __syncSlots();
@@ -9406,7 +9476,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       const list = d[1];
       if (dyn && __cspHas(list, "'strict-dynamic'")) continue;
       const hasNonceOrHash = list.some((t) => /^'(nonce-|sha(256|384|512)-)/i.test(t));
-      const nonce = el && (__ptGetA(el, 'nonce') || el.__ptNonce || '');
+      const nonce = el && (__ptGetL(el, 'nonce') || el.__ptNonce || '');
       if (nonce && list.some((t) => t === "'nonce-" + nonce + "'")) continue;
       if (el && hasNonceOrHash && __cspHashMatches(list, el.textContent || '')) continue;
       if (!hasNonceOrHash && __cspHas(list, "'unsafe-inline'")) continue;
@@ -9439,7 +9509,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     for (const p of __csp.policies) {
       const d = __cspScriptDirective(p);
       if (!d) continue;
-      const nonce = el && (__ptGetA(el, 'nonce') || el.__ptNonce || '');
+      const nonce = el && (__ptGetL(el, 'nonce') || el.__ptNonce || '');
       if (__cspAllowsUrl(d[1], url, nonce, dyn)) continue;
       const text = __cspDirectiveText(d[0], d[1]);
       __cspReport("Refused to load the script '" + url + "' because it violates the following Content Security Policy directive: \"" + text + "\". Note that 'script-src-elem' was not explicitly set, so 'script-src' is used as a fallback.\n");
@@ -9604,8 +9674,8 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     try {
       if (__csp.headerDelivered) __walkTree(root, (n) => { try { if (n && n.__ptType === ELEMENT_NODE && typeof n.__ptHideNonce === 'function') n.__ptHideNonce(); } catch (e) {} });
       const metas = [];
-      __walkTree(root, (n) => { if (n && n.__ptType === ELEMENT_NODE && __s_toLowerCase(String(n.__ptLocal || '')) === 'meta' && __s_toLowerCase(String(__ptGetA(n, 'http-equiv') || '')) === 'content-security-policy') metas.push(n); });
-      for (const m of metas) { const c = __ptGetA(m, 'content'); if (c) __pt_applyCsp(c, 'meta'); }
+      __walkTree(root, (n) => { if (n && n.__ptType === ELEMENT_NODE && __s_toLowerCase(String(n.__ptLocal || '')) === 'meta' && __s_toLowerCase(String(__ptGetL(n, 'http-equiv') || '')) === 'content-security-policy') metas.push(n); });
+      for (const m of metas) { const c = __ptGetL(m, 'content'); if (c) __pt_applyCsp(c, 'meta'); }
     } catch (e) {}
   };
   // The markup line a text starts at, for stack and CSP line numbers (Chrome
@@ -9720,7 +9790,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     try {
       if (!__pt_cspActive()) return false;
       const el = scriptNodes[i]; if (!el) return false;
-      const src = __ptGetA(el, 'src');
+      const src = __ptGetL(el, 'src');
       if (src) { let abs = String(src); try { abs = new URL(src, document.baseURI || (globalThis.location && location.href) || undefined).href; } catch (e) {} return __pt_cspBlocksScriptUrl(el, abs); }
       return __pt_cspBlocksInline(el);
     } catch (e) { return false; }
@@ -9731,7 +9801,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     try {
       const dt = performance.now() - __ptScriptT0;
       if (dt > 50 && typeof globalThis.__pt_noteLoaf === 'function') {
-        let src = el ? __ptGetA(el, 'src') : null;
+        let src = el ? __ptGetL(el, 'src') : null;
         try { if (src) src = new URL(src, document.baseURI || location.href).href; } catch (e) {}
         const url = src || String(location.href || '');
         __pt_noteLoaf(__ptScriptT0, dt, url, 'classic-script', null, url);
@@ -9835,7 +9905,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     } else if (t === 'textarea') {
       if (__ptHasA(e, 'readonly')) return false;
     } else if (t === 'button') {
-      const ty = __s_toLowerCase(String(__ptGetA(e, 'type') || 'submit'));
+      const ty = __s_toLowerCase(String(__ptGetL(e, 'type') || 'submit'));
       if (ty !== 'submit') return false;
     } else if (t !== 'select') return false;
     if (__isDisabled(e)) return false;
@@ -9861,11 +9931,11 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
   };
   const __numberOf = (e, v) => { const n = Number(v); return v !== '' && Number.isFinite(n) ? n : null; };
   const __radioGroupChecked = (e) => {
-    const name = __ptGetA(e, 'name');
+    const name = __ptGetL(e, 'name');
     if (!name) return e.checked;
     const root = e.form || (e.getRootNode ? e.getRootNode() : document);
     let found = false;
-    try { walk(root, (k) => { if (!found && k.__ptLocal === 'input' && __inputType(k) === 'radio' && __ptGetA(k, 'name') === name && k.checked) found = true; }); } catch (x) {}
+    try { walk(root, (k) => { if (!found && k.__ptLocal === 'input' && __inputType(k) === 'radio' && __ptGetL(k, 'name') === name && k.checked) found = true; }); } catch (x) {}
     return found;
   };
   const __validity = (e) => {
@@ -9891,7 +9961,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       } else if (ty === 'url') {
         try { new URL(v); } catch (x) { out.typeMismatch = true; out.message = 'Please enter a URL.'; }
       }
-      const pat = __ptGetA(e, 'pattern');
+      const pat = __ptGetL(e, 'pattern');
       if (!out.typeMismatch && pat !== null && /^(text|search|url|tel|email|password)$/.test(ty)) {
         let re = null;
         try { re = new RegExp('^(?:' + pat + ')$', 'v'); } catch (x) { try { re = new RegExp('^(?:' + pat + ')$', 'u'); } catch (y) { re = null; } }
@@ -9899,12 +9969,12 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       }
       if (ty === 'number' || ty === 'range') {
         const n = __numberOf(e, v);
-        const min = __numberOf(e, __ptGetA(e, 'min') || ''), max = __numberOf(e, __ptGetA(e, 'max') || '');
+        const min = __numberOf(e, __ptGetL(e, 'min') || ''), max = __numberOf(e, __ptGetL(e, 'max') || '');
         if (n !== null) {
           if (min !== null && n < min) { out.rangeUnderflow = true; out.message = 'Value must be greater than or equal to ' + min + '.'; }
           else if (max !== null && n > max) { out.rangeOverflow = true; out.message = 'Value must be less than or equal to ' + max + '.'; }
           else {
-            const stepA = __ptGetA(e, 'step');
+            const stepA = __ptGetL(e, 'step');
             const step = stepA === null ? 1 : __s_toLowerCase(stepA) === 'any' ? 0 : Number(stepA) > 0 ? Number(stepA) : 1;
             const base = min !== null ? min : 0;
             if (step) {
@@ -10814,8 +10884,8 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     // window for such a frame is 0x0); undeclared is -1.
     const px = (v) => { const n = parseFloat(v); return Number.isFinite(n) ? Math.max(0, Math.round(n)) : -1; };
     let w = -1, h = -1;
-    try { w = px(el.style && el.style.width); if (w < 0) w = px(__ptGetA(el, 'width')); } catch (e) {}
-    try { h = px(el.style && el.style.height); if (h < 0) h = px(__ptGetA(el, 'height')); } catch (e) {}
+    try { w = px(el.style && el.style.width); if (w < 0) w = px(__ptGetL(el, 'width')); } catch (e) {}
+    try { h = px(el.style && el.style.height); if (h < 0) h = px(__ptGetL(el, 'height')); } catch (e) {}
     if (w >= 0 || h >= 0) return __ptJSON.stringify([w < 0 ? 300 : w, h < 0 ? 150 : h]);
     w = 0; h = 0;
     // Declared size only: asking layout would build it mid-load and freeze it
@@ -10991,7 +11061,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
 
   // The page's frames in document order, for the engine to tell each frame its siblings.
   globalThis.__pt_frameList = () => __ptJSON.stringify([...__frames.entries()]
-    .map(([id, st]) => ({ id, name: (st.el && __ptGetA(st.el, 'name')) || '' })));
+    .map(([id, st]) => ({ id, name: (st.el && __ptGetL(st.el, 'name')) || '' })));
 
   globalThis.__pt_frameReady = (id, origin) => {
     const st = __frames.get(id);
@@ -11323,7 +11393,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     const IP = globalThis.HTMLImageElement && globalThis.HTMLImageElement.prototype;
     if (IP) {
       Object.defineProperty(IP, 'src', {
-        get() { return this.__ptUrlAttr ? this.__ptUrlAttr('src') : (__ptGetA(this, 'src') || ''); },
+        get() { return this.__ptUrlAttr ? this.__ptUrlAttr('src') : (__ptGetL(this, 'src') || ''); },
         set(v) {
           __ptSetA(this, 'src', v);
           if (this.__ptLoadImage) this.__ptLoadImage(true);
@@ -11467,7 +11537,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     if (__cascadeHides(el, false)) return true;
     if (el.hasAttribute && __ptHasA(el, 'hidden')) return true;
     // A hidden input takes no space, nor a line.
-    if (el.__ptTag === 'INPUT' && /^hidden$/i.test(__ptGetA(el, 'type') || '')) return true;
+    if (el.__ptTag === 'INPUT' && /^hidden$/i.test(__ptGetL(el, 'type') || '')) return true;
     // The inline declarations straight from the engine's map: the page-facing
     // `style.display` goes through brand checks, and asking for `style`
     // built a declaration object for every element laid out.
@@ -11920,7 +11990,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     if (A.sibling && M.nodes.length) return true;
     const elemHits = (e) => {
       if (A.tags.size && A.tags.has(__s_toLowerCase(String(e.__ptLocal || '')))) return true;
-      const id = __ptGetA(e, 'id');
+      const id = __ptGetL(e, 'id');
       if (id && A.ids.has(id)) return true;
       if (A.classes.size) { const set = __ptClassSet(e); if (set) for (const c of set) if (A.classes.has(c)) return true; }
       if (A.attrs.length && e.__ptAttrs) {
@@ -12316,9 +12386,9 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       if (probe) for (let i = 0; i < probe.length; i++) { try { if (__selAny(probe[i], e, __CASCADE_CTX)) return true; } catch (x) { return true; } }
       if (hit(e, __tagKey(e.__ptLocal))) return true;
       if (e === (docRoot || de) && hit(e, 'r')) return true;
-      const id = __ptGetA(e, 'id');
+      const id = __ptGetL(e, 'id');
       if (id && hit(e, 'i' + id)) return true;
-      const cls = __ptGetA(e, 'class');
+      const cls = __ptGetL(e, 'class');
       if (cls) { const ck = __classKeys(cls); for (let i = 0; i < ck.length; i++) if (hit(e, ck[i])) return true; }
       if (attrs && e.__ptAttrs) for (const name of e.__ptAttrs.keys()) if (hit(e, 'a' + __s_toLowerCase(String(name)))) return true;
       return false;
@@ -12694,7 +12764,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
         if (n.__ptType !== ELEMENT_NODE) continue;
         if ((n.tagName === 'STYLE' || (n.tagName === 'LINK' && n.__ptSheetText)) && n.sheet) {
           // `<link media="print">` is fetched but styles nothing on screen.
-          const media = __ptGetA(n, 'media');
+          const media = __ptGetL(n, 'media');
           if (!media || __mediaApplies(media)) take(root, __sheetRules(n.sheet), null);
         }
         if (n.__ptShadow) sheetsOf(n.__ptShadow, n.__ptShadow);
@@ -12830,8 +12900,8 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     const inScope = (r) => !r.root || r.root === root || (root === docEl && r.root === docEl) || (root && root.__ptType !== 11 && r.root && r.root.__ptType !== 11);
     // A rule under several keys is taken once (`:is(.a, .b)` on `.a.b`).
     const all = !ix.scoped && !!root && root.__ptType !== 11;
-    const id = __ptGetA(el, 'id');
-    const cls = __ptGetA(el, 'class');
+    const id = __ptGetL(el, 'id');
+    const cls = __ptGetL(el, 'class');
     // Elements alike in tag, id, classes and attribute names have the same
     // candidates (a list's thousand items cost one lookup). Read-only list.
     // An id no rule is keyed by adds nothing: three of four elements of a
@@ -12963,7 +13033,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     const by = (k) => { const l = ix.keyed.get(k); if (l) for (const x of l) test(x); };
     if (e === de) by('r');
     by('t' + __s_toLowerCase(String(e.__ptLocal || '')));
-    const id = __ptGetA(e, 'id');
+    const id = __ptGetL(e, 'id');
     if (id) by('i' + id);
     const set = __ptClassSet(e);
     if (set) for (const c of set) if (c) by('c' + c);
@@ -13429,7 +13499,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
   }
   function __hasAnchorMatch(e, H) {
     if (H.tags.size && H.tags.has(__s_toLowerCase(String(e.__ptLocal || '')))) return true;
-    if (H.ids.size) { const id = __ptGetA(e, 'id'); if (id && H.ids.has(id)) return true; }
+    if (H.ids.size) { const id = __ptGetL(e, 'id'); if (id && H.ids.has(id)) return true; }
     if (H.classes.size) { const set = __ptClassSet(e); if (set) for (const c of set) if (H.classes.has(c)) return true; }
     return false;
   }
@@ -13449,7 +13519,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       st[top + 1] = i + 1;
       const n = kids[i];
       if (n.__ptType !== ELEMENT_NODE) continue;
-      if (__isHtmlEl(n) && (n.__ptLocal === 'style' || (n.__ptLocal === 'link' && n.__ptSheetText)) && n.sheet) key.push(root, __sheetRules(n.sheet), __ptGetA(n, 'media'));
+      if (__isHtmlEl(n) && (n.__ptLocal === 'style' || (n.__ptLocal === 'link' && n.__ptSheetText)) && n.sheet) key.push(root, __sheetRules(n.sheet), __ptGetL(n, 'media'));
       st.push(n.__ptKids || __NO_NODES, 0, root);
       if (n.__ptShadow) st.push(n.__ptShadow.__ptKids || __NO_NODES, 0, n.__ptShadow);
     }
@@ -14221,7 +14291,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
   const UA_FORM_FONT = 13.3333;
   function __uaBox(el, tag) {
     if (tag === 'input') {
-      const t = __s_toLowerCase(String((el.getAttribute && __ptGetA(el, 'type')) || 'text'));
+      const t = __s_toLowerCase(String((el.getAttribute && __ptGetL(el, 'type')) || 'text'));
       if (t === 'checkbox') return { w: 13, h: 13, p: [0, 0], b: 0, m: [3, 3] };
       if (t === 'radio') return { w: 13, h: 13, p: [0, 0], b: 0, m: [3, 3] };
       if (t === 'range') return { w: 129, h: 16, p: [0, 0], b: 0, m: [2, 2] };
@@ -14321,7 +14391,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     if (w != null) return clamp(bbox ? w : w + pad);
     // A replaced element is as wide as its width attribute (a canvas's bitmap).
     if (tag === 'canvas' || tag === 'img' || tag === 'iframe' || tag === 'video') {
-      const aw = __lengthPx(__ptGetA(el, 'width'), fs, null);
+      const aw = __lengthPx(__ptGetL(el, 'width'), fs, null);
       if (aw != null) return clamp(aw + pad);
     }
     const ua = __uaBox(el, tag);
@@ -14766,13 +14836,13 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     const explicitH = inH(len('height', baseH));
     __setDefH(el, explicitH);
     const frame = tag === 'iframe' || tag === 'img' || tag === 'canvas' || tag === 'video';
-    const attrW = frame && el.getAttribute ? __lengthPx(__ptGetA(el, 'width'), fs, availW) : null;
-    const attrH = frame && el.getAttribute ? __lengthPx(__ptGetA(el, 'height'), fs, availW) : null;
+    const attrW = frame && el.getAttribute ? __lengthPx(__ptGetL(el, 'width'), fs, availW) : null;
+    const attrH = frame && el.getAttribute ? __lengthPx(__ptGetL(el, 'height'), fs, availW) : null;
 
     let cw = explicitW != null ? explicitW : attrW;
     if (cw == null && ua) {
       cw = ua.label
-        ? __textWidth((el.getAttribute && __ptGetA(el, 'value')) || __OWN_TEXT(el) || ua.dflt || '',
+        ? __textWidth((el.getAttribute && __ptGetL(el, 'value')) || __OWN_TEXT(el) || ua.dflt || '',
                       fs, family, bold, false)
         : ua.w;
     }
@@ -15358,8 +15428,8 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     };
     const st = el.style;
     if (st) { out.w = px(st.width); out.h = px(st.height); }
-    if (out.w == null && el.getAttribute) out.w = px(__ptGetA(el, 'width'));
-    if (out.h == null && el.getAttribute) out.h = px(__ptGetA(el, 'height'));
+    if (out.w == null && el.getAttribute) out.w = px(__ptGetL(el, 'width'));
+    if (out.h == null && el.getAttribute) out.h = px(__ptGetL(el, 'height'));
     return out;
   }
 
@@ -15841,9 +15911,9 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
       if (!p) return n.__ptType === 9;
       if (p.__ptType === ELEMENT_NODE && p.__ptShadow) {
         const sr = p.__ptShadow;
-        const want = n.__ptType === ELEMENT_NODE ? (__ptGetA(n, 'slot') || '') : '';
+        const want = n.__ptType === ELEMENT_NODE ? (__ptGetL(n, 'slot') || '') : '';
         let slot = null;
-        try { __walkTree(sr, (x) => { if (!slot && x.__ptType === ELEMENT_NODE && x.__ptLocal === 'slot' && (__ptGetA(x, 'name') || '') === want) slot = x; }); } catch (e) {}
+        try { __walkTree(sr, (x) => { if (!slot && x.__ptType === ELEMENT_NODE && x.__ptLocal === 'slot' && (__ptGetL(x, 'name') || '') === want) slot = x; }); } catch (e) {}
         if (!slot) return false;
         n = slot;
         continue;
@@ -17007,8 +17077,8 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
       for (const n of (root.__ptKids || [])) {
         if (n.__ptType !== ELEMENT_NODE) continue;
         if (!__isHiddenEl(n)) {
-          const role = (n.getAttribute && __ptGetA(n, 'role')) || '';
-          const type = (n.getAttribute && __ptGetA(n, 'type')) || '';
+          const role = (n.getAttribute && __ptGetL(n, 'role')) || '';
+          const type = (n.getAttribute && __ptGetL(n, 'type')) || '';
           const control = (n.tagName === 'INPUT' && /^(checkbox|radio|submit|button)$/i.test(type))
             || n.tagName === 'BUTTON'
             || role === 'checkbox' || role === 'button' || role === 'switch';
@@ -17027,7 +17097,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
                           x: r.x + Math.min(r.width, 24) / 2,
                           y: r.y + Math.min(r.height, 24) / 2,
                           at: Math.round(r.y),
-                          label: (n.getAttribute && __ptGetA(n, 'aria-label')) || '' });
+                          label: (n.getAttribute && __ptGetL(n, 'aria-label')) || '' });
             }
           }
           if (n.__ptShadow) scan(n.__ptShadow, true);
@@ -17048,10 +17118,10 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
       for (let c = n.firstChild; c; c = c.nextSibling) {
         if (c.__ptType !== ELEMENT_NODE) continue;
         const t = c.tagName;
-        if (t === 'INPUT' || t === 'LABEL' || t === 'BUTTON' || (c.getAttribute && __ptGetA(c, 'role'))) {
+        if (t === 'INPUT' || t === 'LABEL' || t === 'BUTTON' || (c.getAttribute && __ptGetL(c, 'role'))) {
           let r = null; try { r = c.getBoundingClientRect(); } catch (e) {}
           let cs = null; try { cs = getComputedStyle(c); } catch (e) {}
-          out.push([t, (c.getAttribute && (__ptGetA(c, 'type') || __ptGetA(c, 'role'))) || '', depth,
+          out.push([t, (c.getAttribute && (__ptGetL(c, 'type') || __ptGetL(c, 'role'))) || '', depth,
             r ? [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)] : null,
             cs ? cs.display + '/' + cs.visibility + '/' + cs.opacity : '', c.isConnected]);
         }
@@ -17073,7 +17143,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
     try {
       __walkTree(globalThis.document, (n) => {
         if (out || !n || n.__ptType !== ELEMENT_NODE) return;
-        if ((n.__ptLocal === 'input' || n.__ptLocal === 'textarea') && /^(cf-turnstile-response|g-recaptcha-response)$/.test(__ptGetA(n, 'name') || '')) { const v = n.value; if (v) out = String(v); }
+        if ((n.__ptLocal === 'input' || n.__ptLocal === 'textarea') && /^(cf-turnstile-response|g-recaptcha-response)$/.test(__ptGetL(n, 'name') || '')) { const v = n.value; if (v) out = String(v); }
       });
     } catch (e) {}
     return out;
@@ -17089,16 +17159,16 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
       __walkTree(globalThis.document, (n) => {
         if (!n || n.__ptType !== ELEMENT_NODE) return;
         const t = n.__ptLocal;
-        if (t === 'iframe' && /challenges\.cloudflare\.com/.test(__ptGetA(n, 'src') || '')) out.widget = true;
+        if (t === 'iframe' && /challenges\.cloudflare\.com/.test(__ptGetL(n, 'src') || '')) out.widget = true;
         // A checkbox widget (Google's /sorry/ page among others); the invisible
         // kind asks nothing of a user.
-        if (t === 'iframe' && /\/recaptcha\/(api2|enterprise)\/anchor/.test(__ptGetA(n, 'src') || '') && !/size=invisible/.test(__ptGetA(n, 'src') || '')) out.recaptcha = true;
+        if (t === 'iframe' && /\/recaptcha\/(api2|enterprise)\/anchor/.test(__ptGetL(n, 'src') || '') && !/size=invisible/.test(__ptGetL(n, 'src') || '')) out.recaptcha = true;
         if (t === 'script') {
-          const src = __ptGetA(n, 'src') || '';
+          const src = __ptGetL(n, 'src') || '';
           if (/\/cdn-cgi\/challenge-platform\//.test(src)) out.orchestrator = true;
           if (/captcha-delivery\.com|datadome/.test(src)) out.datadome = true;
         }
-        if ((t === 'input' || t === 'textarea') && /^(cf-turnstile-response|g-recaptcha-response)$/.test(__ptGetA(n, 'name') || '') && n.value) out.token = true;
+        if ((t === 'input' || t === 'textarea') && /^(cf-turnstile-response|g-recaptcha-response)$/.test(__ptGetL(n, 'name') || '') && n.value) out.token = true;
       });
       if (!out.inter && out.orchestrator && typeof globalThis._cf_chl_opt === 'object') out.inter = true;
       // AWS WAF's challenge page: its config object and the container it
@@ -17161,7 +17231,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
   function __labelFor(el) {
     for (let e = el; e && e.__ptType === ELEMENT_NODE; e = e.__ptParent) {
       if (e.tagName !== 'LABEL') continue;
-      const id = e.getAttribute && __ptGetA(e, 'for');
+      const id = e.getAttribute && __ptGetL(e, 'for');
       if (id) {
         const root = e.getRootNode ? e.getRootNode() : (globalThis.document || null);
         const found = root && root.getElementById ? root.getElementById(id)
@@ -17273,13 +17343,13 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
       send(el, P('pointerup', { button: b, buttons: 0, pressure: 0 }, { which: b + 1, detail: 0 }));
       send(el, M('mouseup', { button: b, buttons: 0, detail: clicks }, { which: b + 1 }));
       if (__mouseDownEl === el) {
-        const isBox = (n) => n && n.tagName === 'INPUT' && /^(checkbox|radio)$/i.test(__ptGetA(n, 'type') || '');
+        const isBox = (n) => n && n.tagName === 'INPUT' && /^(checkbox|radio)$/i.test(__ptGetL(n, 'type') || '');
         // A checkbox toggles before click (its handler reads the new state),
         // input/change fire after click; preventDefault on click reverts it.
         const clickOn = (target) => {
           const box = isBox(target) ? target : null;
           const was = box ? box.checked : null;
-          if (box) box.checked = __s_toLowerCase(String(__ptGetA(box, 'type'))) === 'radio' ? true : !box.checked;
+          if (box) box.checked = __s_toLowerCase(String(__ptGetL(box, 'type'))) === 'radio' ? true : !box.checked;
           // Chrome's click is a PointerEvent with integer mouse coordinates
           // and isPrimary false.
           const ev = new PointerEvent('click', ptrInit({ button: b, buttons: 0, pressure: 0, detail: clicks, isPrimary: false }));
