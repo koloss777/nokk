@@ -1151,6 +1151,12 @@ OPENSSL_EXPORT int SSL_set_ocsp_response(SSL *ssl, const uint8_t *response,
 #define SSL_SIGN_MLDSA65 0x0905
 #define SSL_SIGN_MLDSA87 0x0906
 
+// SSL_SIGN_GREASE_PLACEHOLDER is not a signature algorithm. In a client's
+// |signature_algorithms| preferences (the name "grease" in a list string) it
+// marks where the ClientHello carries a GREASE value, as Chrome 153+ does as
+// the first entry.
+#define SSL_SIGN_GREASE_PLACEHOLDER 0x0a0a
+
 // SSL_SIGN_RSA_PKCS1_SHA256_LEGACY is a backport of RSASSA-PKCS1-v1_5 with
 // SHA-256 to TLS 1.3. It is disabled by default and only defined for client
 // certificates.

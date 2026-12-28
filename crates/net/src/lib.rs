@@ -153,6 +153,24 @@ pub const DEFAULT_CHROME_MAJOR: u32 = 151;
 /// Rewrites the Chrome version in the profile headers: `user-agent` and the
 /// `sec-ch-ua` brands must agree with `navigator.userAgent` and
 /// `navigator.userAgentData.brands` in JS.
+/// `sec-ch-ua` for a Chrome major: the GREASE brand is built from the major and
+/// the major picks one of six orders (Chromium's `GenerateBrandVersionList`).
+/// `nokk_stealth::chrome_brands` has the same rule for `userAgentData`; a test in
+/// the core crate keeps them equal.
+pub fn chrome_brand_header(major: u32) -> String {
+    const CHARS: [&str; 11] = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"];
+    const VERSIONS: [&str; 3] = ["8", "99", "24"];
+    const ORDERS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    let m = major as usize;
+    let grease = format!("Not{}A{}Brand", CHARS[m % CHARS.len()], CHARS[(m + 1) % CHARS.len()]);
+    let mut out = [String::new(), String::new(), String::new()];
+    let order = ORDERS[m % 6];
+    out[order[0]] = format!("\"{grease}\";v=\"{}\"", VERSIONS[m % 3]);
+    out[order[1]] = format!("\"Chromium\";v=\"{major}\"");
+    out[order[2]] = format!("\"Google Chrome\";v=\"{major}\"");
+    out.join(", ")
+}
+
 fn retag_chrome_version(headers: &mut wreq::header::HeaderMap, major: u32) {
     use wreq::header::{HeaderValue, HeaderName};
     if let Some(ua) = headers.get(wreq::header::USER_AGENT).cloned() {
@@ -173,11 +191,8 @@ fn retag_chrome_version(headers: &mut wreq::header::HeaderMap, major: u32) {
             }
         }
     }
-    // Same list as `userAgentData.brands`: GREASE brand first, then Chrome and
-    // Chromium at the same version.
-    let brands = format!(
-        "\"Not=A?Brand\";v=\"99\", \"Google Chrome\";v=\"{major}\", \"Chromium\";v=\"{major}\""
-    );
+    // Same list as `userAgentData.brands`, in Chrome's order for this major.
+    let brands = chrome_brand_header(major);
     if let (Ok(name), Ok(value)) = (
         HeaderName::from_bytes(b"sec-ch-ua"),
         HeaderValue::from_str(&brands),
@@ -191,7 +206,7 @@ fn retag_chrome_version(headers: &mut wreq::header::HeaderMap, major: u32) {
 /// Chrome majors nokk can emulate faithfully: a `wreq-util` profile exists
 /// for each, and 150–152 send the same ClientHello as 149 plus ML-DSA.
 fn has_emulation(major: u32) -> bool {
-    matches!(major, 120 | 123 | 124 | 126..=152)
+    matches!(major, 120 | 123 | 124 | 126..=152 | 157 | 158)
 }
 
 /// The Chrome major to emulate for a requested one. A version without a
@@ -251,6 +266,10 @@ pub fn profile_for_major(major: u32) -> wreq_util::Profile {
 /// (`kTlsMldsaSignatures`, net/base/features.cc; off by default in 149, absent
 /// before, unconditional from 153).
 const MLDSA_FROM_MAJOR: u32 = 150;
+
+/// From 153 the ClientHello adds a GREASE value first in `signature_algorithms`
+/// and the `trust_anchors` extension (0xca34); JA4 `t13d1517h2_8daaf6152771_cb7bf5808d99`.
+const TRUST_ANCHORS_FROM_MAJOR: u32 = 153;
 
 /// Chrome 150+'s `signature_algorithms`, in its order: three post-quantum ones
 /// first, then the usual eight. BoringSSL names; `mldsa*` exist only in our
@@ -675,7 +694,13 @@ impl FingerprintClient {
         // Older versions keep the profile's own list, as their Chrome did.
         if config.chrome_major >= MLDSA_FROM_MAJOR {
             if let Some(tls) = emulation.tls_options.as_mut() {
-                tls.sigalgs_list = Some(CHROME_SIGALGS.into());
+                tls.sigalgs_list = Some(if config.chrome_major >= TRUST_ANCHORS_FROM_MAJOR {
+                    // Chrome 153+: a GREASE value first and the trust_anchors
+                    // extension (both known only to our BoringSSL copy).
+                    format!("grease:{CHROME_SIGALGS}:chrome_tai").into()
+                } else {
+                    CHROME_SIGALGS.into()
+                });
             }
         }
         // No proxy from the environment (`HTTPS_PROXY` and the like): the route is
@@ -1454,10 +1479,10 @@ mod tests {
 
     #[test]
     fn an_unknown_chrome_major_falls_back_whole() {
-        for known in [120u32, 131, 145, 149, 150, 151, 152] {
+        for known in [120u32, 131, 145, 149, 150, 151, 152, 157, 158] {
             assert_eq!(emulated_chrome_major(known), known);
         }
-        for unknown in [0u32, 121, 125, 153, 160, 999] {
+        for unknown in [0u32, 121, 125, 153, 156, 159, 999] {
             assert_eq!(emulated_chrome_major(unknown), DEFAULT_CHROME_MAJOR);
         }
         assert!(has_emulation(DEFAULT_CHROME_MAJOR));

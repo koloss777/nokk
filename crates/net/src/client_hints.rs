@@ -19,6 +19,8 @@ use std::sync::Mutex;
 #[derive(Debug, Clone)]
 pub struct HintValues {
     pub full_version: String,
+    /// `sec-ch-ua-full-version-list`, brands in Chrome's order.
+    pub full_version_list: String,
     pub arch: String,
     pub bitness: String,
     pub model: String,
@@ -32,6 +34,7 @@ impl Default for HintValues {
     fn default() -> Self {
         Self {
             full_version: "151.0.7922.173".into(),
+            full_version_list: "\"Not=A?Brand\";v=\"99.0.0.0\", \"Google Chrome\";v=\"151.0.7922.173\", \"Chromium\";v=\"151.0.7922.173\"".into(),
             arch: "x86".into(),
             bitness: "64".into(),
             model: String::new(),
@@ -141,9 +144,7 @@ impl HintValues {
             "sec-ch-ua-model" => format!("\"{}\"", self.model),
             "sec-ch-ua-bitness" => format!("\"{}\"", self.bitness),
             "sec-ch-ua-wow64" => "?0".into(),
-            "sec-ch-ua-full-version-list" => format!(
-                "\"Not=A?Brand\";v=\"99.0.0.0\", \"Google Chrome\";v=\"{full}\", \"Chromium\";v=\"{full}\""
-            ),
+            "sec-ch-ua-full-version-list" => self.full_version_list.clone(),
             "sec-ch-ua-form-factors" => "\"Desktop\"".into(),
             "sec-ch-prefers-color-scheme" => "light".into(),
             "sec-ch-prefers-reduced-motion" | "sec-ch-prefers-reduced-transparency" => {

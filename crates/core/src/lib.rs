@@ -503,7 +503,12 @@ fn sanitize_session_name(name: &str) -> Option<String> {
 /// `userAgentData`, `deviceMemory` and the window size.
 fn hint_values_for(profile: &StealthProfile) -> nokk_net::HintValues {
     nokk_net::HintValues {
-        full_version: nokk_stealth::CHROME_FULL.to_string(),
+        full_version: nokk_stealth::chrome_full_version(profile.chrome_major),
+        full_version_list: nokk_stealth::chrome_brands(profile.chrome_major, true)
+            .iter()
+            .map(|(b, v)| format!("\"{b}\";v=\"{v}\""))
+            .collect::<Vec<_>>()
+            .join(", "),
         device_memory: profile.device_memory_gb,
         viewport_width: profile.screen_width,
         viewport_height: profile.avail_height.saturating_sub(111),
@@ -568,7 +573,7 @@ fn build_bootstrap(profile: &StealthProfile) -> String {
         ("dom_runtime", nokk_dom::runtime_js().to_string()),
         ("indexeddb", nokk_stealth::indexeddb_script().to_string()),
         ("fingerprint", nokk_stealth::fingerprint_script(profile)),
-        ("web_surface", nokk_stealth::web_surface_script()),
+        ("web_surface", nokk_stealth::web_surface_script(profile)),
         // Late interfaces, then naturalization (every member must look native), then the
         // snapshot of methods the engine itself uses: over all layers, before any page script.
         ("late_interfaces", nokk_stealth::late_interfaces_script()),
@@ -10780,6 +10785,29 @@ mod tests {
             on: document.elementFromPoint(260, 10).id,
         })"#).await;
         assert_eq!(out, serde_json::json!({ "over": "cb", "inherited": "DIV", "on": "on" }), "{out}");
+    }
+
+    /// `sec-ch-ua` (net) and `userAgentData.brands` (stealth) come from two copies of
+    /// Chrome's brand rule; they must stay equal. 151 and 158 are measured against
+    /// real Chrome (`Not=A?Brand` v99 and `Not.A/Brand` v24, in different orders).
+    #[test]
+    fn the_brand_list_agrees_between_headers_and_javascript() {
+        for major in [131u32, 151, 157, 158] {
+            let js = nokk_stealth::chrome_brands(major, false)
+                .iter()
+                .map(|(b, v)| format!("\"{b}\";v=\"{v}\""))
+                .collect::<Vec<_>>()
+                .join(", ");
+            assert_eq!(nokk_net::chrome_brand_header(major), js, "major {major}");
+        }
+        assert_eq!(
+            nokk_net::chrome_brand_header(158),
+            "\"Chromium\";v=\"158\", \"Not.A/Brand\";v=\"24\", \"Google Chrome\";v=\"158\""
+        );
+        assert_eq!(
+            nokk_net::chrome_brand_header(151),
+            "\"Not=A?Brand\";v=\"99\", \"Google Chrome\";v=\"151\", \"Chromium\";v=\"151\""
+        );
     }
 
     /// CSSOM as in Chrome 151: rules and sheets carry no own properties (a

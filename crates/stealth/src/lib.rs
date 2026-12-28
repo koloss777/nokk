@@ -104,6 +104,48 @@ pub const CHROME_MAJOR: &str = "151";
 /// Full build version of the Chrome the fingerprint was captured from.
 pub const CHROME_FULL: &str = "151.0.7922.173";
 
+/// Full build version of a Chrome major whose build was measured. Others get
+/// `<major>.0.0.0`, which no real Chrome reports but is at least coherent.
+pub fn chrome_full_version(major: u32) -> String {
+    match major {
+        151 => CHROME_FULL.to_string(),
+        157 => "157.0.8103.38".to_string(),
+        158 => "158.0.8127.88".to_string(),
+        m => format!("{m}.0.0.0"),
+    }
+}
+
+/// `userAgentData.brands` of a Chrome major, in Chrome's order, as
+/// `(brand, version)`; `full` makes the versions the full ones
+/// (`getHighEntropyValues`, `sec-ch-ua-full-version-list`). Chromium's
+/// `GenerateBrandVersionList`: the GREASE brand is built from the major, and the
+/// major picks one of six orders of (GREASE, Chromium, Chrome).
+pub fn chrome_brands(major: u32, full: bool) -> Vec<(String, String)> {
+    const CHARS: [&str; 11] = [" ", "(", ":", "-", ".", "/", ")", ";", "=", "?", "_"];
+    const VERSIONS: [&str; 3] = ["8", "99", "24"];
+    const ORDERS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+    let m = major as usize;
+    let grease = format!("Not{}A{}Brand", CHARS[m % CHARS.len()], CHARS[(m + 1) % CHARS.len()]);
+    let grease_version = if full { format!("{}.0.0.0", VERSIONS[m % 3]) } else { VERSIONS[m % 3].to_string() };
+    let version = if full { chrome_full_version(major) } else { major.to_string() };
+    let order = ORDERS[m % 6];
+    let mut out = vec![(String::new(), String::new()); 3];
+    out[order[0]] = (grease, grease_version);
+    out[order[1]] = ("Chromium".to_string(), version.clone());
+    out[order[2]] = ("Google Chrome".to_string(), version);
+    out
+}
+
+fn brands_json(brands: &[(String, String)]) -> String {
+    let items: Vec<String> = brands.iter().map(|(b, v)| format!("{{\"brand\":{},\"version\":{}}}", quoted(b), quoted(v))).collect();
+    format!("[{}]", items.join(","))
+}
+
+fn brands_js(brands: &[(String, String)]) -> String {
+    let items: Vec<String> = brands.iter().map(|(b, v)| format!("{{ brand: {}, version: {} }}", quoted(b), quoted(v))).collect();
+    format!("[{}]", items.join(", "))
+}
+
 /// The OS a fingerprint profile emulates. The network layer maps this to a wreq
 /// `EmulationOS` so the TLS ClientHello matches the profile's UA and platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -715,7 +757,8 @@ pub fn bootstrap_script(profile: &StealthProfile) -> String {
         .replace("__MEM__", &profile.device_memory_gb.to_string())
         .replace("__WEBGL_VENDOR__", &quoted(&profile.webgl_vendor))
         .replace("__WEBGL_RENDERER__", &quoted(&profile.webgl_renderer))
-        .replace("__CHROME_FULL__", CHROME_FULL)
+        .replace("__CHROME_FULL__", &chrome_full_version(profile.chrome_major))
+        .replace("__UA_BRANDS__", &brands_js(&chrome_brands(profile.chrome_major, false)))
         .replace("__CHROME_MAJOR__", &profile.chrome_major.to_string())
         .replace("__UA_PLATFORM__", &quoted(&profile.ua_platform))
         .replace("__SCREEN_W__", &profile.screen_width.to_string())
@@ -866,9 +909,7 @@ const ENVIRONMENT_TEMPLATE: &str = r#"(() => {
     language: __LANG0__, languages: Object.freeze(__LANGS__), hardwareConcurrency: __HW__,
     deviceMemory: __MEM__, maxTouchPoints: 0, webdriver: false, onLine: true, cookieEnabled: true,
     doNotTrack: null, pdfViewerEnabled: true,
-    userAgentData: { brands: [
-      { brand: "Not=A?Brand", version: "99" }, { brand: "Google Chrome", version: "__CHROME_MAJOR__" }, { brand: "Chromium", version: "__CHROME_MAJOR__" }
-    ], mobile: false, platform: __UA_PLATFORM__ },
+    userAgentData: { brands: __UA_BRANDS__, mobile: false, platform: __UA_PLATFORM__ },
   });
   win.navigator = Object.create(NavigatorProto);
 
@@ -4319,7 +4360,7 @@ const IFACE_KINDS_TEMPLATE: &str = r#"(() => {
   }
 })();"#;
 
-pub fn web_surface_script() -> String {
+pub fn web_surface_script(profile: &StealthProfile) -> String {
     // Sub-layer markers for NOKK_TRACE_BOOT (and the debug NOKK_SNAP_CUT).
     let m = |n: &str| if std::env::var_os("NOKK_TRACE_BOOT").is_some() { format!("\n;(globalThis.__pt_bootT = globalThis.__pt_bootT || []).push(['{n}', Date.now()]);\n") } else { "\n".to_string() };
     format!(
@@ -4328,7 +4369,8 @@ pub fn web_surface_script() -> String {
         WEB_BODIES_TEMPLATE
             .replace("__CLONE__", CLONE_TEMPLATE)
             .replace("__OPFS__", OPFS_TEMPLATE)
-            .replace("__CHROME_FULL__", CHROME_FULL),
+            .replace("__CHROME_FULL__", &chrome_full_version(profile.chrome_major))
+            .replace("__UA_FULL_LIST__", &brands_json(&chrome_brands(profile.chrome_major, true))),
         m("surf_bodies"),
         WINDOW_SHAPE_TEMPLATE.replace("__WINDOW_ENUMERABLE__", &json_table(WINDOW_ENUMERABLE)),
         m("surf_window"),
@@ -5488,7 +5530,7 @@ __OPFS__
     if (UA) {
       // Values already exist (set by the fingerprint layer): take them before rebranding.
       const brands = UA.brands, mobile = UA.mobile, platform = UA.platform;
-      const HIGH = {"architecture":"x86","bitness":"64","formFactors":["Desktop"],"fullVersionList":[{"brand":"Not=A?Brand","version":"99.0.0.0"},{"brand":"Google Chrome","version":"__CHROME_FULL__"},{"brand":"Chromium","version":"__CHROME_FULL__"}],"model":"","platformVersion":"","uaFullVersion":"__CHROME_FULL__","wow64":false};
+      const HIGH = {"architecture":"x86","bitness":"64","formFactors":["Desktop"],"fullVersionList":__UA_FULL_LIST__,"model":"","platformVersion":"","uaFullVersion":"__CHROME_FULL__","wow64":false};
       const UAD = rebrand(UA, 'NavigatorUAData');
       meth(UAD.prototype, 'toJSON', function () { return { brands: brands, mobile: mobile, platform: platform }; });
       meth(UAD.prototype, 'getHighEntropyValues', function (hints) {
@@ -15554,7 +15596,7 @@ mod dump_scripts {
         let prof = super::StealthProfile::default();
         for (name, body) in [
             ("write_helper", super::write_helper_script()),
-            ("web_surface", super::web_surface_script()),
+            ("web_surface", super::web_surface_script(&super::FingerprintProfile::ChromeLinux.stealth())),
             ("injection", super::injection_script(&prof)),
             ("bootstrap", super::bootstrap_script(&prof)),
             ("fingerprint", super::fingerprint_script(&prof)),

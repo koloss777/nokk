@@ -1,6 +1,18 @@
 # How this copy differs from btls-sys 0.5.6 on crates.io
 
-One change: **BoringSSL knows Chrome's post-quantum signature algorithms**.
+Two changes. After editing a C++ file here run `cargo clean --release -p btls-sys`:
+the build script copies `deps/` once and `include` in `Cargo.toml` leaves `.cc`
+out of cargo's change detection.
+
+**Chrome 153+ ClientHello** (JA4 `t13d1517h2_8daaf6152771_cb7bf5808d99` on Chrome
+158): the signature algorithm list string takes two pseudo entries.
+`grease` marks where a GREASE value goes (Chrome puts it first;
+`ssl/extensions.cc`, `SSL_SIGN_GREASE_PLACEHOLDER`), and a trailing
+`:chrome_tai` makes the hello carry the `trust_anchors` extension (0xca34) with
+Chrome's 28 trust anchor IDs (`ssl/ssl_privkey.cc`). Checked on `tls.peet.ws`:
+JA4, peetprint, the extension and its IDs equal Chrome 158's.
+
+**BoringSSL knows Chrome's post-quantum signature algorithms**.
 
 Chrome 151 advertises three ML-DSA entries first in `signature_algorithms`
 (`0x0904`, `0x0905`, `0x0906`, i.e. ML-DSA-44/65/87), followed by the usual
