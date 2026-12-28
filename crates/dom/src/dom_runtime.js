@@ -3088,8 +3088,8 @@
     // integer; `offsetWidth` includes borders.
     get clientWidth() { const d = this.ownerDocument || globalThis.document; if (d && this === d.documentElement) return LAYOUT.W; const b = __boxOf(this); return b ? Math.round(b.w - b.bx - (b.bar ? b.bar[0] : 0)) : 0; }
     get clientHeight() { const d = this.ownerDocument || globalThis.document; if (d && this === d.documentElement) return LAYOUT.H; const b = __boxOf(this); return b ? Math.round(b.h - b.by - (b.bar ? b.bar[1] : 0)) : 0; }
-    get clientTop() { return 0; }
-    get clientLeft() { return 0; }
+    get clientTop() { return __ptEdge(this, 'border-top-width'); }
+    get clientLeft() { return __ptEdge(this, 'border-left-width'); }
     // Scroll area is the content extent: `scrollWidth` of a block with hidden
     // overflow exceeds its visible part.
     get scrollWidth() { const b = __boxOf(this); return b ? Math.round(Math.max(this.clientWidth, b.sw)) : this.clientWidth; }
@@ -3673,11 +3673,11 @@
   // Event state lives in one hidden bag (`__ptE`) exposed through prototype
   // accessors: a real `new MouseEvent('click')` reports no own properties, so
   // assigning fields to the instance would be an obvious tell.
-  const evtAccessors = (Ctor, names) => {
+  const evtAccessors = (Ctor, names, prepare) => {
     for (const n of names) {
       // Accessor literals are born named `get x`/`set x` (no dictionary).
       const { get, set } = Object.getOwnPropertyDescriptor({
-        get [n]() { return this.__ptE[n]; },
+        get [n]() { const E = this.__ptE; if (prepare) prepare(E); return E[n]; },
         set [n](v) { this.__ptE[n] = v; },
       }, n);
       Object.defineProperty(Ctor.prototype, n, { get, set, configurable: true, enumerable: false });
@@ -3800,19 +3800,20 @@
   class MouseEvent extends UIEvent {
     constructor(type, init) {
       super(type, init); init = init || {};
-      const x = init.clientX || 0, y = init.clientY || 0;
+      // A mouse event keeps whole pixels, a pointer event the exact point.
+      const whole = !(typeof PointerEvent === 'function' && this instanceof PointerEvent) || type === 'click' || type === 'auxclick' || type === 'contextmenu';
+      const rawX = +init.clientX || 0, rawY = +init.clientY || 0;
+      const x = whole ? Math.floor(rawX) : rawX, y = whole ? Math.floor(rawY) : rawY;
       Object.assign(this.__ptE, {
-        clientX: x, clientY: y,
+        rawX, rawY, whole, clientX: x, clientY: y,
         screenX: init.screenX || x, screenY: init.screenY || y,
         pageX: x, pageY: y,
-        offsetX: init.offsetX || 0, offsetY: init.offsetY || 0,
         button: init.button || 0, buttons: init.buttons || 0,
         ctrlKey: !!init.ctrlKey, shiftKey: !!init.shiftKey,
         altKey: !!init.altKey, metaKey: !!init.metaKey,
         relatedTarget: init.relatedTarget || null,
-        // x/y equal clientX/Y; layerX/Y and offsets of a page-built event come
-        // from its coordinates; which is button + 1 (legacy Blink).
-        x, y, layerX: Math.trunc(x), layerY: Math.trunc(y),
+        // x/y equal clientX/Y; which is button + 1 (legacy Blink).
+        x, y,
         movementX: init.movementX || 0, movementY: init.movementY || 0,
         which: (init.button || 0) + 1,
       });
@@ -3821,9 +3822,48 @@
     get toElement() { const t = this.type; return t === 'mouseout' || t === 'mouseleave' || t === 'pointerout' || t === 'pointerleave' ? this.relatedTarget : this.target; }
     getModifierState(k) { return modifierState.call(this, k); }
   }
+  // Target-relative coordinates are worked out when first read, from the exact
+  // point: `offset` counts from the padding box, `layer` from the nearest
+  // ancestor Blink paints as a layer of its own.
+  const __ptLayered = (el) => {
+    const cs = __ptComputed(el), v = (k) => cs.getPropertyValue(k);
+    return v('position') !== 'static' || +v('opacity') < 1 || v('transform') !== 'none' || v('filter') !== 'none'
+      || v('clip-path') !== 'none' || v('mix-blend-mode') !== 'normal'
+      || /transform|opacity|filter|perspective/.test(v('will-change')) || v('perspective') !== 'none' || v('isolation') === 'isolate';
+  };
+  // The border on one side; an inline box and one without layout have none here.
+  const __ptEdge = (el, side) => {
+    if (!__boxOf(el)) return 0;
+    const cs = __ptComputed(el);
+    return cs.getPropertyValue('display') === 'inline' ? 0 : Math.round(parseFloat(cs.getPropertyValue(side))) || 0;
+  };
+  const __ptComputed = (el) => ((globalThis.__pt_orig && globalThis.__pt_orig.getComputedStyle) || globalThis.getComputedStyle).call(globalThis, el);
+  const __ptPlace = (E) => {
+    if (E.geoFor === E.target) return;
+    E.geoFor = E.target;
+    const px = E.rawX + (globalThis.scrollX || 0), py = E.rawY + (globalThis.scrollY || 0);
+    let ox = px, oy = py, lx = px, ly = py;
+    const el = E.target;
+    if (el && el.__ptType === ELEMENT_NODE && el.isConnected) {
+      try {
+        const box = (e) => __ptOrig('getBoundingClientRect', e).call(e);
+        const b = box(el);
+        ox = E.rawX - b.left - (el.clientLeft || 0); oy = E.rawY - b.top - (el.clientTop || 0);
+        for (let e = el; e && e.__ptType === ELEMENT_NODE && e !== document.documentElement; e = e.assignedSlot || (e.__ptParent && e.__ptParent.host) || e.__ptParent) {
+          if (!__ptLayered(e)) continue;
+          const l = box(e);
+          lx = E.rawX - l.left; ly = E.rawY - l.top;
+          break;
+        }
+      } catch (e) {}
+    }
+    E.offsetX = E.whole ? Math.round(ox) : ox; E.offsetY = E.whole ? Math.round(oy) : oy;
+    E.layerX = Math.floor(lx); E.layerY = Math.floor(ly);
+  };
+  evtAccessors(MouseEvent, ['offsetX', 'offsetY', 'layerX', 'layerY'], __ptPlace);
   evtAccessors(MouseEvent, ['clientX', 'clientY', 'screenX', 'screenY', 'pageX', 'pageY',
-    'offsetX', 'offsetY', 'button', 'buttons', 'relatedTarget', 'movementX', 'movementY',
-    'x', 'y', 'layerX', 'layerY'].concat(MODS));
+    'button', 'buttons', 'relatedTarget', 'movementX', 'movementY',
+    'x', 'y'].concat(MODS));
 
   class PointerEvent extends MouseEvent {
     constructor(type, init) {
@@ -17852,8 +17892,6 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
     }
     const sx = __q(x + ox), sy = __q(y + oy);
     const mx = __lastSX === null ? 0 : Math.round(sx - __lastSX), my = __lastSY === null ? 0 : Math.round(sy - __lastSY);
-    let r = null; try { r = __ptOrig('getBoundingClientRect', el).call(el); } catch (e) {}
-    const rl = r ? r.left : 0, rt = r ? r.top : 0;
     const scX = globalThis.scrollX || 0, scY = globalThis.scrollY || 0;
     const b = button === 'right' ? 2 : button === 'middle' ? 1 : (button | 0);
     const down = type === 'mousePressed', up = type === 'mouseReleased', move = type === 'mouseMoved';
@@ -17867,8 +17905,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
         clientX: cx, clientY: cy, x: cx, y: cy,
         screenX: mouse ? Math.trunc(sx) : sx, screenY: mouse ? Math.trunc(sy) : sy,
         pageX: mouse ? Math.trunc(x + scX) : x + scX, pageY: mouse ? Math.trunc(y + scY) : y + scY,
-        offsetX: mouse ? Math.round(x - rl) : x - rl, offsetY: mouse ? Math.round(y - rt) : y - rt,
-        layerX: Math.trunc(x + scX), layerY: Math.trunc(y + scY),
+        rawX: x, rawY: y, whole: mouse,
         movementX: move ? mx : 0, movementY: move ? my : 0,
         sourceCapabilities: mouse ? __devCaps() : null,
       }, extra || {});

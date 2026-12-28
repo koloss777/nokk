@@ -1383,6 +1383,8 @@ pub struct NetworkRecord {
     /// page that reports no timings is a page that never loaded anything.
     pub started_ms: f64,
     pub duration_ms: f64,
+    /// Milliseconds from request start to the response headers.
+    pub headers_ms: f64,
     /// Body bytes on the wire, before decompression. Feeds `encodedBodySize` (and
     /// `transferSize`, which adds headers); the server knows the exact number.
     pub encoded_len: usize,
@@ -3211,6 +3213,7 @@ impl BrowserContext {
                         "initiatorType": "navigation",
                         "start": 0.0,
                         "duration": r.duration_ms,
+                        "headers": r.headers_ms,
                         "size": r.encoded_len + 300,
                         "decoded": r.body.len(),
                         "serverTiming": r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("server-timing")).map(|(_, v)| v.clone()),
@@ -3266,6 +3269,7 @@ impl BrowserContext {
                     // others.
                     "start": if top_document { 0.0 } else { r.started_ms },
                     "duration": r.duration_ms,
+                    "headers": r.headers_ms,
                     "size": r.encoded_len + 300,
                     "decoded": r.body.len(),
                     "serverTiming": r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("server-timing")).map(|(_, v)| v.clone()),
@@ -5874,7 +5878,7 @@ impl BrowserContext {
                     resp.headers.clone(),
                     &sent,
                     resp.encoded_len,
-                    Some(resp.elapsed_ms),
+                    Some((resp.elapsed_ms, resp.headers_ms)),
                     &resp.content_encoding,
                     resp.redirect_ms,
                 );
@@ -6314,7 +6318,7 @@ impl BrowserContext {
                     resp.headers.clone(),
                     &[],
                     resp.encoded_len,
-                    Some(measured),
+                    Some((measured, resp.headers_ms)),
                     &resp.content_encoding,
                     resp.redirect_ms,
                 );
@@ -6424,7 +6428,7 @@ impl BrowserContext {
         headers: std::collections::BTreeMap<String, String>,
         request_body: &[u8],
         encoded_len: usize,
-        measured_ms: Option<f64>,
+        measured_ms: Option<(f64, f64)>,
         content_encoding: &str,
         redirect_ms: Option<f64>,
     ) {
@@ -6432,7 +6436,7 @@ impl BrowserContext {
         // Measured time, not one number for all: a browser gives each resource its own
         // duration and pages read them. Without a measurement (request failed) keep the
         // fast-local estimate: a zero-duration resource is not a resource.
-        let duration_ms = measured_ms.unwrap_or(12.0);
+        let (duration_ms, headers_ms) = measured_ms.unwrap_or((12.0, 10.0));
         let early = self.early_taken.lock().ok().and_then(|mut t| t.remove(url));
         let started_ms = match early {
             Some(at) => at.saturating_duration_since(self.started).as_secs_f64() * 1000.0,
@@ -6456,6 +6460,7 @@ impl BrowserContext {
             request_body: request_body.to_vec(),
             started_ms: started_ms.max(0.0),
             duration_ms: duration_ms.max(0.0),
+            headers_ms,
             encoded_len,
             content_encoding: content_encoding.to_string(),
             redirect_ms,
@@ -14788,6 +14793,50 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
             out,
             Value::String(
                 r#"["false,0,0",",1281,0",",1280,0",",1280,0","u,1282,0","u,1282,0","4,0,0","u,1280,1281","1.0888671875,0.10601806640625,0.497314453125,1","true,true,true"]"#.into()
+            )
+        );
+    }
+
+    /// `offset` counts from the target's padding box, `layer` from the nearest
+    /// painted layer, both from the exact point; a mouse event keeps whole pixels
+    /// (Chrome 151, a real press and a page-built event).
+    #[tokio::test]
+    async fn target_relative_mouse_coordinates_as_in_chrome() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html(
+            "https://example.com/",
+            r#"<!doctype html><body style="margin:0"><div style="position:absolute;left:0;top:0;width:300px;height:100px;padding-top:6px">
+            <div id=a style="margin:0 0 0 7px;width:50px;height:20px;border:2px solid"></div>
+            <div id=b style="margin:4px 0 0 7px;width:50px;height:20px;opacity:.5"></div></div></body>"#,
+        )
+        .await
+        .unwrap();
+        let out = ctx
+            .evaluate(
+                r#"(() => {
+                  const out = [];
+                  const say = (e) => out.push([e.type, e.target.id, e.clientX, e.offsetX, e.offsetY, e.layerX, e.layerY].join());
+                  for (const t of ['mousedown', 'pointerdown', 'click']) addEventListener(t, say);
+                  for (const y of [20.5, 45.5]) { __pt_mouse('mousePressed', 20.75, y, 'left', 1); __pt_mouse('mouseReleased', 20.75, y, 'left', 1); }
+                  const e = new MouseEvent('mousedown', { clientX: 30.7, clientY: 20.3, bubbles: true });
+                  out.push([e.offsetX, e.offsetY, e.layerX, e.layerY].join());
+                  document.getElementById('b').dispatchEvent(e);
+                  const [a, b] = ['a', 'b'].map((i) => document.getElementById(i));
+                  out.push([a.clientLeft, a.clientTop, b.clientLeft].join());
+                  return out.join(' ');
+                })()"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            Value::String(
+                "pointerdown,a,20.75,11.75,12.5,20,20 mousedown,a,20,12,13,20,20 click,a,20,12,13,20,20 \
+                 pointerdown,b,20.75,13.75,11.5,13,11 mousedown,b,20,14,12,13,11 click,b,20,14,12,13,11 \
+                 31,20,30,20 mousedown,b,30,24,-14,23,-14 2,2,0"
+                    .into()
             )
         );
     }

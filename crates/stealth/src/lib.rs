@@ -8169,10 +8169,13 @@ const PERFORMANCE_TEMPLATE: &str = r#"(() => {
       // 56 -> 58...147 -> 147 -> 204 -> 242.
       const fs = Math.max(start, Math.min(end, onGrid(start + hop + (isNav ? Math.min(net * 0.02, 5) : 0))));
       const span = Math.max(0, end - fs);
-      const cEnd = isNav && span > 120 ? onGrid(fs + span * 0.45) : fs;
+      // Response start is measured. The steps before it are not; a new page
+      // connects first, other requests wait a moment in the queue.
+      const first = Math.min(span, Math.max(0, (Number(r.headers) || Number(r.duration) * 0.8 || 0) - (fs - start)));
+      const cEnd = isNav && span > 120 ? onGrid(fs + first * 0.55) : fs;
       const cStart = cEnd > fs ? onGrid(fs + 1.5) : fs;
-      const rq = isNav && span > 120 ? onGrid(cEnd + 0.3) : cEnd;
-      const rs = Math.max(rq, onGrid(isNav ? fs + span * 0.78 : fs + net * 0.8));
+      const rq = onGrid(cEnd + Math.min(first * 0.1, 0.3 + (first % 1)));
+      const rs = Math.min(end, Math.max(rq, onGrid(fs + first)));
       const put = (o, bag) => {
         const keys = Object.keys(bag);
         for (const k of keys) __pt_write(o, k, bag[k]);

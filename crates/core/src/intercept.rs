@@ -170,6 +170,7 @@ impl PageClient {
                     encoded_len: body.len(),
                     body,
                     elapsed_ms: 0.0,
+                    headers_ms: 0.0,
                     content_encoding: String::new(),
                     redirect_ms: None,
                     url: req.url,

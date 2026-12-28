@@ -496,6 +496,8 @@ pub struct Response {
     pub encoded_len: usize,
     /// Request duration in milliseconds, reported per resource.
     pub elapsed_ms: f64,
+    /// Milliseconds from the start to the response headers (`responseStart`).
+    pub headers_ms: f64,
     /// Response `content-encoding` (`br`, `gzip`...), empty if uncompressed. The
     /// header is stripped after decoding; Chrome still reports the value in
     /// Resource Timing (`contentEncoding`).
@@ -1209,6 +1211,7 @@ impl FingerprintClient {
                 }
             }
         })?;
+        let headers_ms = started.elapsed().as_secs_f64() * 1000.0;
         let status = resp.status().as_u16();
         // Final URL after redirects — captured before `bytes()` consumes `resp`.
         let url = resp.uri().to_string();
@@ -1273,6 +1276,7 @@ impl FingerprintClient {
                 body,
                 encoded_len,
                 elapsed_ms,
+                headers_ms,
                 content_encoding,
                 redirect_ms,
             },
