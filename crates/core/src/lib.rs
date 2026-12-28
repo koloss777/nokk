@@ -3857,11 +3857,9 @@ impl BrowserContext {
                     // The worker scope inherits its creator's storage access
                     // (`sec-fetch-storage-access: active`), and a blob worker sends no referrer, as in Chrome.
                     let storage_access = self
-                        .eval_in(index, "!!globalThis.__ptStorageAccess")
+                        .eval_in(index, "globalThis.__ptStorageAccess ? 'yes' : ''")
                         .await
-                        .ok()
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
+                        .is_ok_and(|v| v.as_str() == Some("yes"));
                     let _ = self
                         .eval_at(
                             place,
@@ -4932,7 +4930,8 @@ impl BrowserContext {
             let module = op["module"].as_bool().unwrap_or(false);
             let ty = script_type(module, false, op["cors"].as_bool());
             // To the network now; it runs once it has arrived (`run_arrived_scripts`).
-            let mut req = self.get_request(&url, ty, None);
+            let from = op["from"].as_str().filter(|u| u.starts_with("http"));
+            let mut req = self.get_request(&url, ty, from);
             req.context = Some(index);
             req.doc_hints = self.doc_hints_of(index);
             let client = self.client.clone();
@@ -14473,6 +14472,143 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
             format!("{black} {black} {black} {black}"),
         ];
         assert_eq!(got, want);
+    }
+
+    /// A press inside a closed shadow tree, as the page sees it in Chrome 151:
+    /// hits and focus show as the host, and the page's own wrappers around DOM
+    /// methods are not called. Turnstile records each such call.
+    #[tokio::test]
+    async fn a_press_in_a_closed_shadow_tree_shows_only_the_host() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", "<!doctype html><body></body>").await.unwrap();
+        let out = ctx
+            .evaluate(
+                r#"(() => {
+                  const sr = document.body.attachShadow({ mode: 'closed' });
+                  sr.innerHTML = '<label><input type=checkbox><span>ok</span></label>';
+                  const box = sr.querySelector('input'), r = box.getBoundingClientRect();
+                  const x = r.x + 5, y = r.y + 5, seen = [], calls = [];
+                  addEventListener('click', () => seen.push(document.elementFromPoint(x, y).nodeName,
+                    document.elementsFromPoint(x, y).map((e) => e.nodeName).join(), document.activeElement.nodeName));
+                  for (const [P, k] of [[Element.prototype, 'querySelector'], [Document.prototype, 'querySelector'],
+                    [EventTarget.prototype, 'dispatchEvent'], [HTMLElement.prototype, 'focus'], [Element.prototype, 'getBoundingClientRect']]) {
+                    const f = P[k];
+                    P[k] = function (...a) { calls.push(k); return f.apply(this, a); };
+                  }
+                  __pt_mouse('mousePressed', x, y, 'left', 1);
+                  __pt_mouse('mouseReleased', x, y, 'left', 1);
+                  return JSON.stringify([seen, calls, sr.elementFromPoint(x, y).nodeName, sr.activeElement.nodeName, box.checked]);
+                })()"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(out, Value::String(r#"[["BODY","BODY,HTML","BODY"],[],"INPUT","INPUT",true]"#.into()));
+    }
+
+    /// Requests of a blob worker and of `crossorigin` scripts as Chrome 151
+    /// sends them: `cache` causes no preflight, a worker's request names its
+    /// origin without a `Referer`, an inserted script's `Referer` is the
+    /// address at the insertion, and a default priority is not sent.
+    #[tokio::test]
+    async fn worker_and_crossorigin_requests_as_in_chrome() {
+        let _serial = serial().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = log.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let seen = seen.clone();
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buf = [0u8; 8192];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let line = req.lines().next().unwrap_or("").replace(" HTTP/1.1", "");
+                    let get = |name: &str| {
+                        req.lines()
+                            .find(|l| l.to_ascii_lowercase().starts_with(&format!("{name}:")))
+                            .map(|l| l[name.len() + 1..].trim().replace(&port.to_string(), "P"))
+                            .unwrap_or("-".into())
+                    };
+                    seen.lock().unwrap().push(format!(
+                        "{line} mode={} origin={} site={} referer={}",
+                        get("sec-fetch-mode"), get("origin"), get("sec-fetch-site"), get("referer")
+                    ));
+                    let ctype = if line.ends_with(".js") { "text/javascript" } else { "text/html" };
+                    let body = if line == "GET /" { "<html><body>p</body></html>" } else { "" };
+                    let _ = stream
+                        .write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes())
+                        .await;
+                });
+            }
+        });
+        let engine = Engine::new(EngineConfig {
+            pool: PoolConfig { workers: 1, max_live_contexts: 4, max_heap_mb: None },
+            use_real_network: true,
+            ..Default::default()
+        })
+        .expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.navigate(&format!("http://127.0.0.1:{port}/")).await.unwrap();
+        let _ = ctx
+            .evaluate(&format!(
+                r#"(async () => {{
+                  const w = new Worker(URL.createObjectURL(new Blob([
+                    "fetch('http://localhost:{port}/w', {{ mode: 'cors', credentials: 'omit', cache: 'no-store' }}).then((r) => postMessage(r.status), (e) => postMessage(String(e)))"])));
+                  const got = await new Promise((r) => {{ w.onmessage = (e) => r(e.data); }});
+                  const add = (src, co) => new Promise((r) => {{ const s = document.createElement('script'); s.src = src; if (co) s.crossOrigin = co; s.onload = s.onerror = r; document.body.append(s); }});
+                  history.replaceState(null, '', '/?token=1');
+                  const a = add('/late.js');
+                  history.replaceState(null, '', '/');
+                  await a;
+                  await add('http://localhost:{port}/co.js', 'anonymous');
+                  window.__got = [got, performance.getEntriesByType('resource').filter((e) => /js$/.test(e.name)).map((e) => e.initiatorType).join()].join(' ');
+                }})()"#
+            ))
+            .await;
+        let mut out = Value::Null;
+        for _ in 0..200 {
+            let _ = ctx.run_event_loop().await;
+            out = ctx.evaluate("window.__got || ''").await.unwrap_or(Value::Null);
+            if out.as_str().is_some_and(|s| !s.is_empty()) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(out, Value::String("200 script,script".into()));
+        let log = log.lock().unwrap().clone();
+        let has = |l: &str| assert!(log.iter().any(|x| x == l), "no `{l}` in {log:#?}");
+        has("GET /w mode=cors origin=http://127.0.0.1:P site=cross-site referer=-");
+        has("GET /late.js mode=no-cors origin=- site=same-origin referer=http://127.0.0.1:P/?token=1");
+        has("GET /co.js mode=cors origin=http://127.0.0.1:P site=cross-site referer=http://127.0.0.1:P/");
+        assert!(!log.iter().any(|l| l.starts_with("OPTIONS")), "{log:#?}");
+    }
+
+    /// Large CSS numbers and date limits print as Chrome 151 prints them.
+    #[tokio::test]
+    async fn large_css_numbers_and_date_limits() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", "<!doctype html><body></body>").await.unwrap();
+        let out = ctx
+            .evaluate(
+                r#"(() => {
+                  const p = document.createElement('p');
+                  p.style.zIndex = '2147483647';
+                  const i = document.createElement('input');
+                  i.type = 'date'; i.max = '2001-11-23'; i.value = '2026-01-01';
+                  const d = i.validationMessage;
+                  i.type = 'time'; i.max = '23:25:49'; i.value = '23:59:59';
+                  return JSON.stringify([p.style.cssText, d, i.validationMessage, i.validity.rangeOverflow]);
+                })()"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(out, Value::String(r#"["z-index: 2147483647;","Value must be 11/23/2001 or earlier.","Value must be 11:25:49 PM or earlier.",true]"#.into()));
     }
 
     /// CORS as Chrome 151 applies it (measured on the same stand): a

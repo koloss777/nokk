@@ -1793,6 +1793,35 @@
     moveBefore(node, child) { __moveBefore(this, arguments, 'DocumentFragment'); }
   }
 
+  const __treeRoot = (n) => { while (n.__ptParent) n = n.__ptParent; return n; };
+  // DOM's retargeting: what `scope` (a document or a shadow root) may see of
+  // `el`; an element inside a shadow tree it is not in shows as the host.
+  function __retarget(el, scope) {
+    for (let a = el; a;) {
+      const root = __treeRoot(a);
+      if (!root.__ptHost) return a;
+      for (let s = scope; s; s = s.__ptHost ? __treeRoot(s.__ptHost) : null) if (s === root) return a;
+      a = root.__ptHost;
+    }
+    return null;
+  }
+  // The hit element and its ancestors through every host, as `scope` sees them.
+  function __hitStack(x, y, scope) {
+    const out = [];
+    for (let e = __elementFromPoint(x, y); e; e = e.__ptParent || e.__ptHost) {
+      if (e.__ptType !== ELEMENT_NODE) continue;
+      const seen = __retarget(e, scope);
+      if (seen && out[out.length - 1] !== seen) out.push(seen);
+    }
+    return out;
+  }
+  // `activeElement` of a shadow root: the focused element or the host of the
+  // tree it is in, when that is in this tree; else null.
+  function __activeIn(scope) {
+    const d = scope.__ptDoc || globalThis.document, a = d && d.__ptActive;
+    const seen = a && __retarget(a, scope);
+    return seen && __treeRoot(seen) === scope ? seen : null;
+  }
   class ShadowRoot extends DocumentFragment {
     constructor(host, mode) {
       super();
@@ -1829,9 +1858,7 @@
     get firstElementChild() { return this.children[0] || null; }
     get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
     get childElementCount() { return this.children.length; }
-    // `<body>` once there is a body, not null. It is also assigned (by
-    // `focus()`), so a getter alone is not enough.
-    get activeElement() { return this.__ptActive || this.body || null; }
+    get activeElement() { return __activeIn(this); }
     set activeElement(v) { this.__ptActive = v; }
     // Not an array: Chrome returns a `StyleSheetList`, `Array.isArray` is
     // false. The widget lives in a shadow root and reads it there.
@@ -1860,8 +1887,8 @@
     }
     // DocumentOrShadowRoot: a shadow root answers like the document (Chrome
     // returns the stack up to <html>).
-    elementFromPoint(x, y) { const d = globalThis.document; return d ? d.elementFromPoint(x, y) : null; }
-    elementsFromPoint(x, y) { const d = globalThis.document; return d ? d.elementsFromPoint(x, y) : []; }
+    elementFromPoint(x, y) { return __retarget(__elementFromPoint(x, y), this); }
+    elementsFromPoint(x, y) { return __hitStack(x, y, this); }
     getSelection() { return typeof globalThis.getSelection === 'function' ? globalThis.getSelection() : null; }
     getAnimations() { return []; }
   }
@@ -2734,6 +2761,7 @@
         ['frameElement', this], ['self', w], ['window', w]]) {
         try { Object.defineProperty(w, k, { value: v, configurable: true }); } catch (e) {}
       }
+      try { Object.defineProperty(w, '__ptFrameEl', { value: this, configurable: true }); } catch (e) {}
       // The sandbox inherits the frame's cross-site status: permissions and
       // Notification answer as in the frame.
       try { Object.defineProperty(w, '__pt_crossSite', { value: !!globalThis.__pt_crossSite, configurable: true }); } catch (e) {}
@@ -2849,7 +2877,10 @@
         let abs = String(src);
         try { abs = new URL(abs, (this.ownerDocument || document).baseURI).href; } catch (e) {}
         const co = __ptGetL(this, 'crossorigin');
-        __scriptOps.push({ op: 'load', id, src: abs, module: isModule, cors: co == null ? null : __s_toLowerCase(String(co)) === 'use-credentials' });
+        // The referrer is the address as it is now: `history.replaceState`
+        // before the insertion changes it (the interstitial does this).
+        const from = String((this.ownerDocument && this.ownerDocument.URL) || '');
+        __scriptOps.push({ op: 'load', id, src: abs, from, module: isModule, cors: co == null ? null : __s_toLowerCase(String(co)) === 'use-credentials' });
         return;
       }
       const code = this.textContent;
@@ -3089,15 +3120,15 @@
         __ptFocusHost();
         try { if (typeof __pt_focusSeq === 'function') doc.__ptFocusAt = __pt_focusSeq(); } catch (e) {}
       }
-      if (!doc || doc.activeElement === this) return;
-      const prev = doc.activeElement;
+      const prev = doc && (doc.__ptActive || doc.body || null);
+      if (!doc || prev === this) return;
       // Chrome's order: `blur` and `focusout` on the old element, then `focus`
       // and `focusin` on the new, each with the other in `relatedTarget`.
       // The browser sends them, so `isTrusted` is true even when a script
       // asked for focus.
-      if (prev && prev !== doc.body && prev.dispatchEvent) {
-        prev.dispatchEvent(__ptFocusEvent('blur', this));
-        prev.dispatchEvent(__ptFocusEvent('focusout', this, true));
+      if (prev && prev !== doc.body) {
+        __ptSend(prev, __ptFocusEvent('blur', this));
+        __ptSend(prev, __ptFocusEvent('focusout', this, true));
       }
       doc.__ptActive = this;
       // `:focus` rules: a focus change restyles, as a tree change does.
@@ -3105,16 +3136,16 @@
       if (prev && prev.__ptType === ELEMENT_NODE) __markDirty(prev);
       // Body means "nothing focused": `relatedTarget` is then null, not `<body>`.
       const relatedFrom = prev && prev !== doc.body ? prev : null;
-      this.dispatchEvent(__ptFocusEvent('focus', relatedFrom));
-      this.dispatchEvent(__ptFocusEvent('focusin', relatedFrom, true));
+      __ptSend(this, __ptFocusEvent('focus', relatedFrom));
+      __ptSend(this, __ptFocusEvent('focusin', relatedFrom, true));
     }
     blur() {
       const doc = this.ownerDocument || globalThis.document;
-      if (!doc || doc.activeElement !== this) return;
+      if (!doc || (doc.__ptActive || doc.body || null) !== this) return;
       doc.__ptActive = doc.body || null;
       __markDirty(this);
-      this.dispatchEvent(__ptFocusEvent('blur', null));
-      this.dispatchEvent(__ptFocusEvent('focusout', null, true));
+      __ptSend(this, __ptFocusEvent('blur', null));
+      __ptSend(this, __ptFocusEvent('focusout', null, true));
     }
     // Form-field value (reflects the `value` attribute until edited). Generic so
     // input/textarea typing works; harmless on other elements.
@@ -3306,9 +3337,9 @@
     set readyState(v) { this.__ptReady = v; }
     // `<body>` as soon as there is one, never null in a loaded document:
     // fingerprinters bucket the value by type.
-    get activeElement() { return this.__ptActive || this.body || null; }
+    get activeElement() { return (this.__ptActive && __retarget(this.__ptActive, this)) || this.body || null; }
     set activeElement(v) { this.__ptActive = v; }
-    elementFromPoint(x, y) { return __elementFromPoint(x, y); }
+    elementFromPoint(x, y) { return __retarget(__elementFromPoint(x, y), this); }
     getAnimations() { return []; }
     // DOMImplementation: `document.implementation.createHTMLDocument()` is a
     // common way to get a clean document.
@@ -3341,8 +3372,7 @@
     get applets() { return __collection([]); }
     // The whole stack under the point, from the deepest to `<html>`.
     elementsFromPoint(x, y) {
-      const out = [];
-      for (let e = __elementFromPoint(x, y); e && e.__ptType === ELEMENT_NODE; e = e.__ptParent) out.push(e);
+      const out = __hitStack(x, y, this);
       // A point inside the viewport always hits at least <html>.
       if (!out.length && this.documentElement && x >= 0 && y >= 0 && x < (globalThis.innerWidth || 0) && y < (globalThis.innerHeight || 0)) out.push(this.documentElement);
       return out;
@@ -4500,7 +4530,18 @@
   const __cssNum1 = (t) => {
     const n = Number(t);
     if (!isFinite(n)) return t;
-    return String(Number(n.toPrecision(6)));
+    const r = Number(n.toPrecision(6)), a = Math.abs(r);
+    // From a million on, C's `%.6g`: `1.23457e+06`.
+    if (a >= 1e6 && a < 1e21) {
+      const [m, e] = __s_split(r.toExponential(), 'e+');
+      return m + 'e+' + (e.length < 2 ? '0' + e : e);
+    }
+    return String(r);
+  };
+  // An integer without a unit (`z-index: 2147483647`) prints whole, held to 32 bits.
+  const __cssNumIn = (num, next) => {
+    if (num.length < 7 || !/^[+-]?\d+$/.test(num) || /[A-Za-z%]/.test(next)) return __cssNum1(num);
+    return String(Math.max(-2147483648, Math.min(2147483647, Number(num))));
   };
   // Transform as a matrix: `scale(1.000998)` -> [a, b, c, d, e, f].
   const __parseTransform = (str) => {
@@ -4539,7 +4580,7 @@
     return any ? M : null;
   };
   const __cssNumbers = (v) => __s_replace(v, /("[^"]*"|'[^']*'|url\([^)]*\))|(?<![A-Za-z0-9_#.\-])([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?=[A-Za-z%]*(?![A-Za-z0-9_.#\-]))/g,
-    (m, q, num) => (q ? q : __cssNum1(num)));
+    (m, q, num, at, all) => (q ? q : __cssNumIn(num, all[at + num.length] || '')));
   const __cssValue = (prop, value) => {
     const r = __cssValueRaw(prop, value);
     if ((__s_charCodeAt(prop, 0) === 45 && __s_charCodeAt(prop, 1) === 45) || prop === 'unicode-range') return r;
@@ -9968,6 +10009,19 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
         try { re = new RegExp('^(?:' + pat + ')$', 'v'); } catch (x) { try { re = new RegExp('^(?:' + pat + ')$', 'u'); } catch (y) { re = null; } }
         if (re && !re.test(v)) { out.patternMismatch = true; out.message = 'Please match the requested format.'; }
       }
+      if (/^(date|time|month|week|datetime-local)$/.test(ty)) {
+        // ISO forms compare as text; a time's seconds are optional.
+        const full = (x) => (/\d\d:\d\d$/.test(x) && !/:\d\d:\d\d$/.test(x) ? x + ':00' : x);
+        const min = __ptGetL(e, 'min') || '', max = __ptGetL(e, 'max') || '';
+        const shown = (x) => {
+          let m = /^(\d+)-(\d\d)-(\d\d)$/.exec(x);
+          if (m) return Number(m[2]) + '/' + Number(m[3]) + '/' + Number(m[1]);
+          m = /^(\d\d):(\d\d)(:\d\d)?$/.exec(x);
+          return m ? (Number(m[1]) % 12 || 12) + ':' + m[2] + (m[3] || '') + (Number(m[1]) < 12 ? ' AM' : ' PM') : x;
+        };
+        if (min && full(v) < full(min)) { out.rangeUnderflow = true; out.message = 'Value must be ' + shown(min) + ' or later.'; }
+        else if (max && full(v) > full(max)) { out.rangeOverflow = true; out.message = 'Value must be ' + shown(max) + ' or earlier.'; }
+      }
       if (ty === 'number' || ty === 'range') {
         const n = __numberOf(e, v);
         const min = __numberOf(e, __ptGetL(e, 'min') || ''), max = __numberOf(e, __ptGetL(e, 'max') || '');
@@ -11110,6 +11164,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       Object.defineProperty(globalThis, 'parent', { value: win, configurable: true });
       Object.defineProperty(globalThis, 'top', { value: win.top || win, configurable: true });
       const g = function () { return el; };
+      Object.defineProperty(globalThis, '__ptFrameEl', { value: el, configurable: true });
       try { Object.defineProperty(g, 'name', { value: 'get frameElement', configurable: true }); } catch (e) {}
       Object.defineProperty(globalThis, 'frameElement', { get: globalThis.__pt_native ? __pt_native(g) : g, set: undefined, enumerable: true, configurable: true });
     } catch (e) { return false; }
@@ -17242,12 +17297,10 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
       if (e.tagName !== 'LABEL') continue;
       const id = e.getAttribute && __ptGetL(e, 'for');
       if (id) {
-        const root = e.getRootNode ? e.getRootNode() : (globalThis.document || null);
-        const found = root && root.getElementById ? root.getElementById(id)
-                    : (globalThis.document && globalThis.document.getElementById(id));
+        const found = firstMatch(__treeRoot(e), (n) => __ptGetL(n, 'id') === id);
         if (found) return found;
       }
-      const inner = e.querySelector && e.querySelector('input, select, textarea, button');
+      const inner = queryFirst(e, 'input, select, textarea, button');
       if (inner) return inner;
     }
     return null;
@@ -17276,8 +17329,13 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
   // A press aimed at a known element goes to it: our layout can put another element
   // under its centre (a widget's footer buttons can land below the frame's window).
   let __pressTarget = null;
+  // Input is the browser's work: it goes through the methods and constructors
+  // captured before the page could wrap them, or the page sees each call.
+  const __ptOrig = (name, o) => (globalThis.__pt_orig && globalThis.__pt_orig[name]) || o[name];
+  const __ptCtor = (name) => (globalThis.__pt_orig && globalThis.__pt_orig[name]) || globalThis[name];
+  function __ptSend(target, ev) { return __ptOrig('dispatchEvent', target).call(target, ev); }
   globalThis.__pt_setPressTarget = (sel) => {
-    __pressTarget = sel ? (globalThis.document && globalThis.document.querySelector(sel)) || null : null;
+    __pressTarget = sel ? (globalThis.document && queryFirst(globalThis.document, String(sel))) || null : null;
     return !!__pressTarget;
   };
   globalThis.__pt_mouse = (type, x, y, button, clickCount, ox, oy) => {
@@ -17289,7 +17347,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
     }
     const sx = __q(x + ox), sy = __q(y + oy);
     const mx = __lastSX === null ? 0 : Math.round(sx - __lastSX), my = __lastSY === null ? 0 : Math.round(sy - __lastSY);
-    let r = null; try { r = el.getBoundingClientRect(); } catch (e) {}
+    let r = null; try { r = __ptOrig('getBoundingClientRect', el).call(el); } catch (e) {}
     const rl = r ? r.left : 0, rt = r ? r.top : 0;
     const scX = globalThis.scrollX || 0, scY = globalThis.scrollY || 0;
     const b = button === 'right' ? 2 : button === 'middle' ? 1 : (button | 0);
@@ -17313,9 +17371,9 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
     };
     const base = { bubbles: true, cancelable: true, composed: true, view: globalThis, clientX: x, clientY: y, screenX: sx, screenY: sy };
     const ptrInit = (extra) => Object.assign({}, base, { pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1 }, extra || {});
-    const P = (t, extra, fields) => { const ev = new PointerEvent(t, ptrInit(extra)); finish(ev, false, fields); return ev; };
-    const M = (t, init, fields) => { const ev = new MouseEvent(t, Object.assign({}, base, init)); finish(ev, true, fields); return ev; };
-    const send = (target, ev) => target.dispatchEvent(ev);
+    const P = (t, extra, fields) => { const ev = new (__ptCtor('PointerEvent'))(t, ptrInit(extra)); finish(ev, false, fields); return ev; };
+    const M = (t, init, fields) => { const ev = new (__ptCtor('MouseEvent'))(t, Object.assign({}, base, init)); finish(ev, true, fields); return ev; };
+    const send = (target, ev) => __ptSend(target, ev);
     const hoverTo = (next) => {
       const prev = __hoverEl;
       if (prev === next) return;
@@ -17340,12 +17398,12 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
       // A window that receives its first press gets focus before the element.
       if (!__winFocused) {
         __winFocused = true;
-        try { const wf = new FocusEvent('focus', { bubbles: false, cancelable: false, composed: false }); globalThis.dispatchEvent(__ptTrust(wf)); } catch (e) {}
+        try { const wf = new (__ptCtor('FocusEvent'))('focus', { bubbles: false, cancelable: false, composed: false }); __ptSend(globalThis, __ptTrust(wf)); } catch (e) {}
       }
       const f = __focusableAncestor(el);
       try { Object.defineProperty(globalThis, '__ptFocusCaps', { value: __devCaps(), writable: true, configurable: true }); } catch (e) {}
       try {
-        if (f) f.focus(); else if (globalThis.document) { const a = globalThis.document.activeElement; if (a && a.blur) a.blur(); }
+        if (f) __ptOrig('focus', f).call(f); else if (globalThis.document) { const a = globalThis.document.__ptActive; if (a) __ptOrig('blur', a).call(a); }
       } finally { try { globalThis.__ptFocusCaps = null; } catch (e) {} }
       __mouseDownEl = el;
     } else if (up) {
@@ -17361,15 +17419,15 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
           if (box) box.checked = __s_toLowerCase(String(__ptGetL(box, 'type'))) === 'radio' ? true : !box.checked;
           // Chrome's click is a PointerEvent with integer mouse coordinates
           // and isPrimary false.
-          const ev = new PointerEvent('click', ptrInit({ button: b, buttons: 0, pressure: 0, detail: clicks, isPrimary: false }));
+          const ev = new (__ptCtor('PointerEvent'))('click', ptrInit({ button: b, buttons: 0, pressure: 0, detail: clicks, isPrimary: false }));
           finish(ev, true, { which: b + 1, detail: clicks, isPrimary: false });
           const ok = send(target, ev);
           if (ok && !box) __ptActivate(target);
           if (box) {
             if (!ok) box.checked = was;
             else if (box.checked !== was) {
-              box.dispatchEvent(__ptTrust(new Event('input', { bubbles: true, composed: true })));
-              box.dispatchEvent(__ptTrust(new Event('change', { bubbles: true })));
+              __ptSend(box, __ptTrust(new (__ptCtor('Event'))('input', { bubbles: true, composed: true })));
+              __ptSend(box, __ptTrust(new (__ptCtor('Event'))('change', { bubbles: true })));
             }
           }
         };
@@ -17379,7 +17437,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
         const lbl = __labelFor(el);
         if (lbl && lbl !== el) {
           clickOn(lbl);
-          if (lbl.focus) lbl.focus();
+          __ptOrig('focus', lbl).call(lbl);
         }
       }
       __mouseDownEl = null;
@@ -17399,20 +17457,20 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
     } else if (el.isContentEditable) {
       el.textContent = (el.textContent || '') + text;
     } else return false;
-    el.dispatchEvent(__ptTrust(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' })));
+    __ptSend(el, __ptTrust(new (__ptCtor('InputEvent'))('input', { bubbles: true, data: text, inputType: 'insertText' })));
     return true;
   }
   // The parent document's side of focus moving into this frame: its focused
   // element blurs and the <iframe> becomes active, up through every ancestor.
   function __ptFocusHost() {
     let fe = null;
-    try { fe = globalThis.frameElement; } catch (e) {}
+    fe = globalThis.__ptFrameEl || null;
     const pdoc = fe && fe.ownerDocument;
     if (!pdoc || pdoc.__ptActive === fe) return;
     const pprev = pdoc.__ptActive;
-    if (pprev && pprev !== pdoc.body && pprev.dispatchEvent) {
-      pprev.dispatchEvent(__ptFocusEvent('blur', null));
-      pprev.dispatchEvent(__ptFocusEvent('focusout', null, true));
+    if (pprev && pprev !== pdoc.body) {
+      __ptSend(pprev, __ptFocusEvent('blur', null));
+      __ptSend(pprev, __ptFocusEvent('focusout', null, true));
     }
     pdoc.__ptActive = fe;
     try { const up = pdoc.defaultView && pdoc.defaultView.__pt_focusHost; if (typeof up === 'function') up(); } catch (e) {}
@@ -17425,7 +17483,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
     return a && a !== d.body ? (d.__ptFocusAt || 0) : 0;
   };
   globalThis.__pt_insertText = (text) => {
-    const el = globalThis.document && globalThis.document.activeElement;
+    const el = globalThis.document && (globalThis.document.__ptActive || globalThis.document.body);
     return __editable(el) ? __insertInto(el, String(text)) : false;
   };
 
@@ -17435,18 +17493,18 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
   globalThis.__pt_key = (type, init) => {
     init = init || {};
     const doc = globalThis.document;
-    const el = (doc && doc.activeElement) || (doc && doc.body);
+    const el = (doc && doc.__ptActive) || (doc && doc.body);
     if (!el) return false;
     const name = { keyDown: 'keydown', rawKeyDown: 'keydown', keyUp: 'keyup', char: 'keypress' }[type] || type;
     if (name === 'keydown' && !__NO_ACTIVATION_KEYS.has(init.key || '')) __ptUserActivate();
     const ev = { bubbles: true, cancelable: true, key: init.key || '', code: init.code || '', keyCode: init.keyCode || 0 };
-    el.dispatchEvent(__ptTrust(new KeyboardEvent(name, ev)));
+    __ptSend(el, __ptTrust(new (__ptCtor('KeyboardEvent'))(name, ev)));
     if (name === 'keydown') {
       if (init.text) { if (__editable(el)) __insertInto(el, init.text); }
       else if (init.key === 'Backspace' && __editable(el)) {
         if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') el.value = __s_slice(String(el.value || ''), 0, -1);
         else el.textContent = __s_slice(String(el.textContent || ''), 0, -1);
-        el.dispatchEvent(__ptTrust(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' })));
+        __ptSend(el, __ptTrust(new (__ptCtor('InputEvent'))('input', { bubbles: true, inputType: 'deleteContentBackward' })));
       }
     }
     return true;

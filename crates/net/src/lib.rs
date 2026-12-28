@@ -955,8 +955,16 @@ impl FingerprintClient {
         let plain_http = req.url.starts_with("http://");
         if !plain_http {
             let u = req.urgency.unwrap_or_else(|| req.kind.urgency()).min(4);
-            let value = if req.kind.incremental() { format!("u={u}, i") } else { format!("u={u}") };
-            rb = rb.header("priority", value);
+            // Urgency 3 is the default (RFC 9218), and Chrome leaves defaults out.
+            let value = match (u, req.kind.incremental()) {
+                (3, false) => None,
+                (3, true) => Some("i".to_string()),
+                (u, false) => Some(format!("u={u}")),
+                (u, true) => Some(format!("u={u}, i")),
+            };
+            if let Some(value) = value {
+                rb = rb.header("priority", value);
+            }
         }
         if matches!(req.kind, RequestKind::Prefetch | RequestKind::Prerender) {
             rb = rb.header("sec-purpose", "prefetch");
@@ -1067,7 +1075,9 @@ impl FingerprintClient {
         // sends a separate header there, never on a first-party page.
         // So does a cross-site request that carries cookies: Chrome 151 marks
         // it `active` (third-party cookies are allowed in its default profile).
-        let storage_access = !req.kind.navigates()
+        // A cross-site frame's document is marked too.
+        let storage_access = (req.kind == RequestKind::Iframe && site == "cross-site")
+            || !req.kind.navigates()
             && ((req.third_party && same_origin)
                 || (site == "cross-site" && include && !req.omit_credentials));
         if storage_access {

@@ -1636,7 +1636,7 @@ const TIMERS_TEMPLATE: &str = r#"(() => {
   const liveChildren = () => {
     for (let i = children.length - 1; i >= 0; i--) {
       let ok = false;
-      try { const fe = children[i].frameElement; ok = !fe || fe.isConnected !== false; } catch (e) { ok = false; }
+      try { const fe = children[i].__ptFrameEl; ok = !fe || fe.isConnected !== false; } catch (e) { ok = false; }
       if (!ok) children.splice(i, 1);
     }
     return children;
@@ -3871,7 +3871,13 @@ pub fn late_originals_script() -> String {
     const N = globalThis.Node && Node.prototype;
     if (N) { keep.appendChild = N.appendChild; keep.insertBefore = N.insertBefore; }
     const E = globalThis.Element && Element.prototype;
-    if (E) keep.setAttribute = E.setAttribute;
+    if (E) { keep.setAttribute = E.setAttribute; keep.getBoundingClientRect = E.getBoundingClientRect; }
+    // Mouse, keyboard and focus events.
+    const T = globalThis.EventTarget && EventTarget.prototype;
+    if (T) keep.dispatchEvent = T.dispatchEvent;
+    const H = globalThis.HTMLElement && HTMLElement.prototype;
+    if (H) { keep.focus = H.focus; keep.blur = H.blur; }
+    for (const k of ['Event', 'FocusEvent', 'InputEvent', 'KeyboardEvent', 'MouseEvent', 'PointerEvent']) keep[k] = globalThis[k];
     // 2D context: our `createImageBitmap` draws through it, and anyone wrapping
     // drawing would see these two calls.
     const X = globalThis.CanvasRenderingContext2D && CanvasRenderingContext2D.prototype;
