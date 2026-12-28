@@ -14847,7 +14847,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     {
       const up = el.__ptParent;
       key = availW + '|' + (strut ? strut.line + ',' + strut.asc + ',' + strut.desc : '-') + '|'
-        + (forced ? (forced.w === undefined ? 'u' : forced.w) + ',' + (forced.h === undefined ? 'u' : forced.h) + ',' + (forced.block ? 1 : 0) : '-')
+        + (forced ? (forced.w === undefined ? 'u' : forced.w) + ',' + (forced.h === undefined ? 'u' : forced.h) + ',' + (forced.block ? 1 : 0) + (forced.auto ? ',' + forced.auto.join() : '') : '-')
         + '|' + (up && up.__ptType === ELEMENT_NODE ? (up.__ptDefH == null ? null : up.__ptDefH) : '-');
       if (cb) key += '|cb' + cb.x + ',' + cb.y + ',' + cb.w + ',' + cb.h + '|' + originX + ',' + originY;
       mine = __layoutMemo.get(el);
@@ -14911,6 +14911,26 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
   }
 
   const __MARGIN_SIDES = ['margin-top', 'margin-right', 'margin-bottom', 'margin-left'];
+  const __autoMargin = (cs, name) => {
+    const v = cs.get(name);
+    if (v != null) return /^auto$/i.test(__s_trim(String(v)));
+    const all = cs.get('margin');
+    if (all == null) return false;
+    const parts = __s_split(__s_trim(String(all)), /\s+/);
+    // One to four values: top, right, bottom, left; a missing one is its opposite.
+    const i = __s_indexOf(__MARGIN_SIDES, name);
+    return /^auto$/i.test(parts[i < parts.length ? i : i === 3 && parts.length > 1 ? 1 : 0] || '');
+  };
+  // Child margins stay inside a formatting context of its own: a flex or grid
+  // item, a box out of flow, one that clips.
+  const __keepsMargins = (el, cs, display, position) => {
+    if (position === 'absolute' || position === 'fixed') return true;
+    if (/^(flow-root|table|flex|grid|inline-block|inline-flex|inline-grid|inline-table|table-cell|table-caption)$/.test(display)) return true;
+    if (/^(hidden|auto|scroll)$/i.test(__s_trim(String(cs.get('overflow-y') || cs.get('overflow') || '')))) return true;
+    const up = el.__ptParent;
+    if (!up || up.__ptType !== ELEMENT_NODE) return false;
+    return /^(inline-)?(flex|grid)$/i.test(__s_trim(String(__cascadeFor(up).get('display') || '')));
+  };
   const __PADDING_SIDES = ['padding-top', 'padding-right', 'padding-bottom', 'padding-left'];
   function __layoutOneRaw(el, originX, originY, availW, strut, forced) {
     __lstats.layoutEls++;
@@ -15033,16 +15053,10 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     }
     // `margin: 0 auto` centres the block; the challenge reads rects of ~15
     // nodes.
-    const autoSide = (name) => {
-      const v = cs.get(name);
-      if (v != null) return /^auto$/i.test(__s_trim(String(v)));
-      const all = cs.get('margin');
-      if (all == null) return false;
-      const parts = __s_split(__s_trim(String(all)), /\s+/);
-      const i = name === 'margin-left' ? 3 : 1;
-      return /^auto$/i.test(parts[[0, 1, 2, 3].map((k) => Math.min(k, parts.length - 1))[i]] || '');
-    };
-    if (!inlineish && cw != null && (autoSide('margin-left') || autoSide('margin-right'))) {
+    const autoSide = (name) => __autoMargin(cs, name);
+    // A flex container has already shared its room out to auto margins.
+    if (forced && forced.auto) [mt, mr, mb, ml] = forced.auto;
+    else if (!inlineish && cw != null && (autoSide('margin-left') || autoSide('margin-right'))) {
       const free = Math.max(0, availW - cw - bl - br - pl - pr);
       const left = autoSide('margin-left'), right = autoSide('margin-right');
       if (left && right) { ml = free / 2; mr = free / 2; }
@@ -15265,6 +15279,8 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
           shrink: num(ccs.get('flex-shrink'), 1),
           base: basisPx != null ? basisPx : natural,
           mMain: row ? mw : mh, mCross: row ? mh : mw,
+          margin: __MARGIN_SIDES.map((k) => __lengthPx(ccs.get(k), cfs, cw) || 0),
+          auto: __MARGIN_SIDES.map((k) => __autoMargin(ccs, k)),
         };
       });
       const gaps = gapMain * Math.max(0, items.length - 1);
@@ -15282,23 +15298,60 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
           if (lo != null && inner < lo) inner = lo;
         }
       }
-      let free = inner - used;
-      if (free > 0) {
-        const total = items.reduce((a, it) => a + it.grow, 0);
-        if (total > 0) for (const it of items) it.main = it.base + free * (it.grow / total);
-        else for (const it of items) it.main = it.base;
-      } else if (free < 0) {
-        const total = items.reduce((a, it) => a + it.shrink * it.base, 0);
-        for (const it of items) {
-          it.main = total > 0
-            ? Math.max(0, it.base + free * ((it.shrink * it.base) / total))
-            : it.base;
+      // Flexible lengths as CSS Flexbox resolves them: grow or shrink by the
+      // factors, an item that hits its min or max size frozen there and the
+      // rest shared again.
+      for (const it of items) {
+        const ccs = __cascadeFor(it.el), cfs = __usedFontSize(it.el);
+        const edge = row ? it.box.w - (it.box.cw != null ? it.box.cw : it.box.w) : it.box.h - (it.box.ch != null ? it.box.ch : it.box.h);
+        const outer = __s_toLowerCase(String(ccs.get('box-sizing') || '')) === 'border-box' ? 0 : edge;
+        const lo = __lengthPx(ccs.get(row ? 'min-width' : 'min-height'), cfs, row ? cw : null);
+        const hi = __lengthPx(ccs.get(row ? 'max-width' : 'max-height'), cfs, row ? cw : null);
+        it.lo = lo != null ? lo + outer : 0;
+        it.hi = hi != null ? hi + outer : Infinity;
+        it.hyp = Math.max(it.lo, Math.min(it.hi, it.base));
+        it.frozen = false;
+      }
+      const growing = items.reduce((a, it) => a + it.hyp + it.mMain, 0) + gaps < inner;
+      for (const it of items) {
+        if ((growing ? it.grow : it.shrink) === 0 || (growing ? it.base > it.hyp : it.base < it.hyp)) { it.main = it.hyp; it.frozen = true; }
+      }
+      const spaceLeft = () => inner - gaps - items.reduce((a, it) => a + (it.frozen ? it.main : it.base) + it.mMain, 0);
+      const initialFree = spaceLeft();
+      for (let round = 0; round <= items.length; round++) {
+        const open = items.filter((it) => !it.frozen);
+        if (!open.length) break;
+        let left = spaceLeft();
+        if (growing) {
+          const sum = open.reduce((a, it) => a + it.grow, 0);
+          // Factors summing under 1 take only that share of the space.
+          if (sum < 1 && Math.abs(initialFree * sum) < Math.abs(left)) left = initialFree * sum;
+          for (const it of open) it.main = it.base + (sum > 0 ? left * (it.grow / sum) : 0);
+        } else {
+          const sum = open.reduce((a, it) => a + it.shrink * it.base, 0);
+          for (const it of open) it.main = it.base + (sum > 0 ? left * ((it.shrink * it.base) / sum) : 0);
         }
-      } else for (const it of items) it.main = it.base;
+        let total = 0;
+        for (const it of open) {
+          const c = Math.max(it.lo, Math.min(it.hi, it.main));
+          it.viol = c - it.main;
+          total += it.viol;
+          it.main = c;
+        }
+        if (Math.abs(total) < 1e-9) break;
+        for (const it of open) if (total > 0 ? it.viol > 0 : it.viol < 0) it.frozen = true;
+      }
+      for (const it of items) if (it.main == null || !Number.isFinite(it.main)) it.main = it.hyp;
       const taken = items.reduce((a, it) => a + it.main + it.mMain, 0) + gaps;
       const slack = Math.max(0, inner - taken);
       let lead = 0, between = gapMain;
-      if (justify === 'center') lead = slack / 2;
+      // Auto margins along the main axis take the free room before
+      // `justify-content` sees any. Sides: top, right, bottom, left.
+      const [mainA, mainB, crossA, crossB] = row ? [3, 1, 0, 2] : [0, 2, 3, 1];
+      const autos = items.reduce((a, it) => a + (it.auto[mainA] ? 1 : 0) + (it.auto[mainB] ? 1 : 0), 0);
+      if (autos && slack) {
+        for (const it of items) for (const k of [mainA, mainB]) if (it.auto[k]) { it.margin[k] = slack / autos; it.mMain += slack / autos; }
+      } else if (justify === 'center') lead = slack / 2;
       else if (justify === 'flex-end' || justify === 'end' || justify === 'right') lead = slack;
       else if (justify === 'space-between' && items.length > 1) between += slack / (items.length - 1);
       else if (justify === 'space-around' && items.length) {
@@ -15311,7 +15364,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       const crossOuter = items.reduce((a, it) => Math.max(a, (row ? it.box.h : it.box.w) + it.mCross), 0);
       const lineCross = row
         ? (explicitH != null ? explicitH : crossOuter)
-        : cw;
+        : (cw == null ? crossOuter : cw);
       const order = reverse ? __s_slice(items).reverse() : items;
       let along = lead;
       for (const it of order) {
@@ -15319,24 +15372,40 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
         const self = __s_toLowerCase(String(ccs.get('align-self') || 'auto'));
         const how = self !== 'auto' && self !== 'normal' ? self : align;
         const cfs = __usedFontSize(it.el);
-        const mLead = row ? (__lengthPx(ccs.get('margin-left'), cfs, cw) || 0)
-                          : (__lengthPx(ccs.get('margin-top'), cfs, cw) || 0);
-        const mCrossLead = row ? (__lengthPx(ccs.get('margin-top'), cfs, cw) || 0)
-                               : (__lengthPx(ccs.get('margin-left'), cfs, cw) || 0);
-        const natCross = row ? it.box.h : it.box.w;
-        const stretch = (how === 'normal' || how === 'stretch')
-          && (row ? explicitH != null || items.length > 0 : true);
-        const crossSize = stretch ? Math.max(0, lineCross - it.mCross) : natCross;
-        let crossPos = mCrossLead;
-        if (!stretch) {
-          if (how === 'center') crossPos = Math.max(0, (lineCross - natCross - it.mCross) / 2) + mCrossLead;
-          else if (how === 'flex-end' || how === 'end') crossPos = Math.max(0, lineCross - natCross - it.mCross) + mCrossLead;
+        const unset = (k) => { const v = ccs.get(k); return v == null || /^auto$/i.test(__s_trim(String(v))); };
+        const fluid = unset(row ? 'height' : 'width');
+        const crossAuto = it.auto[crossA] || it.auto[crossB];
+        // Only an auto size stretches, and not beside an auto margin.
+        const stretch = (how === 'normal' || how === 'stretch') && fluid && !crossAuto;
+        const room = Math.max(0, lineCross - it.mCross);
+        let crossSize = row ? it.box.h : it.box.w, set = null;
+        if (row) { if (stretch) set = crossSize = room; }
+        else if (stretch) {
+          // Within the item's own limits.
+          const edge = __s_toLowerCase(String(ccs.get('box-sizing') || '')) === 'border-box' ? 0 : it.box.w - it.box.cw;
+          const hi = __lengthPx(ccs.get('max-width'), cfs, cw), lo = __lengthPx(ccs.get('min-width'), cfs, cw);
+          crossSize = room;
+          if (hi != null) crossSize = Math.min(crossSize, hi + edge);
+          if (lo != null) crossSize = Math.max(crossSize, lo + edge);
+          set = crossSize;
+        } else if (fluid && !__isInlineLevel(it.el)) {
+          // A column item that does not stretch fits its content.
+          set = crossSize = Math.min(crossSize, __maxContentW(it.el));
         }
-        const x = row ? contentX + along + mLead : contentX + crossPos;
-        const yy = row ? contentY + crossPos : contentY + along + mLead;
-        const cb = __layoutOne(it.el, x - mLead, yy - (row ? mCrossLead : mLead), cw, fbox,
-          row ? { w: it.main, h: stretch ? crossSize : null, block: true }
-              : { w: stretch ? crossSize : null, h: it.main, block: true });
+        const over = lineCross - crossSize - it.mCross;
+        if (crossAuto) {
+          const share = Math.max(0, over) / (it.auto[crossA] && it.auto[crossB] ? 2 : 1);
+          if (it.auto[crossA]) it.margin[crossA] = share;
+          if (it.auto[crossB]) it.margin[crossB] = share;
+        }
+        let crossPos = 0;
+        if (!stretch && !crossAuto) {
+          if (how === 'center') crossPos = Math.max(0, over / 2);
+          else if (how === 'flex-end' || how === 'end') crossPos = Math.max(0, over);
+        }
+        const auto = it.auto.some(Boolean) ? it.margin : undefined;
+        const cb = __layoutOne(it.el, contentX + (row ? along : crossPos), contentY + (row ? crossPos : along), cw, fbox,
+          row ? { w: it.main, h: set, block: true, auto } : { w: set, h: it.main, block: true, auto });
         if (cb) {
           widest = Math.max(widest, cb.x - contentX + cb.w);
           deepest = Math.max(deepest, cb.y - contentY + cb.h);
@@ -15359,6 +15428,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       // has no border or padding on that side.
       let carry = 0;          // previous block's bottom margin, pending collapse
       let firstFlow = true;
+      const ownContext = __keepsMargins(el, cs, display, position);
       const positionOf = (c) => __s_toLowerCase(String(__cascadeFor(c).get('position') || 'static'));
       while (i < boxedKids.length) {
         const c = boxedKids[i];
@@ -15381,7 +15451,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
           // Sibling margins collapse to the larger: the box already sits on its
           // own margin, so add only the difference. Negative margins collapse
           // too: largest positive plus most negative.
-          const escapes = firstFlow && !bt && !pt_;
+          const escapes = firstFlow && !bt && !pt_ && !ownContext;
           const shift = escapes ? -cmt : __collapseM(carry, cmt) - cmt;
           if (escapes) { escapedTop = cmt; hasEscapedTop = true; }
           if (shift) { __ptShiftBox(c, cb.x, cb.y + shift); cb = c.__ptBox; }
@@ -15407,7 +15477,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       }
       // The last child's bottom margin stays inside only if the parent's edge
       // is not empty.
-      if (carry && (bb || pb)) y += carry;
+      if (carry && (bb || pb || ownContext)) y += carry;
       else if (carry) escapedBottom = carry;
     }
     // An escaped margin becomes the parent's own margin: the block moves down,

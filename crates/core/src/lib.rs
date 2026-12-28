@@ -14841,6 +14841,43 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
         );
     }
 
+    /// Auto margins in a flex container take the free room on their axis, an item
+    /// keeps to its limits, and its children's margins stay inside (Chrome 151).
+    /// Cloudflare's check page centres its content this way and reports where the
+    /// widget stands.
+    #[tokio::test]
+    async fn auto_margins_center_flex_items_as_in_chrome() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", "<!doctype html><body style='margin:0'></body>").await.unwrap();
+        let out = ctx
+            .evaluate(
+                r#"(() => {
+                  const text = '<p>' + 'word word word word word '.repeat(12) + '</p>';
+                  const at = (box, item, inner = text) => {
+                    document.body.innerHTML = `<div style="display:flex;width:1920px;${box}"><div id=e style="${item}">${inner}</div></div>`;
+                    const r = document.getElementById('e').getBoundingClientRect();
+                    return [r.x, r.y, r.width].join();
+                  };
+                  const col = 'flex-direction:column;', mid = 'margin:20px auto;max-width:960px';
+                  return [at('', mid), at(col, mid), at(col + 'align-items:center', mid), at(col, mid + ';width:100%'),
+                    at('', 'margin-left:auto;max-width:960px;width:100%'), at('', 'margin:0 auto;max-width:960px;flex:1'),
+                    at(col + 'height:500px', 'margin:auto;width:100px;height:100px', ''),
+                    at('height:300px', 'margin:auto 0;width:100px;height:100px', ''),
+                    at(col + 'align-items:flex-end', 'width:100px;margin-right:20px', '')].join(' ');
+                })()"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            Value::String(
+                "480,20,960 480,20,960 480,20,960 480,20,960 960,0,960 480,0,960 910,200,100 0,100,100 1800,0,100".into()
+            )
+        );
+    }
+
     /// Replaced builtins of the page do not run when the engine works.
     #[tokio::test]
     async fn the_engine_keeps_its_own_math_and_maps() {
