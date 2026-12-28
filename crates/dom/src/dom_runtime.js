@@ -2848,7 +2848,8 @@
         // Resolved here, against the document's base URL (`<base href>`).
         let abs = String(src);
         try { abs = new URL(abs, (this.ownerDocument || document).baseURI).href; } catch (e) {}
-        __scriptOps.push({ op: 'load', id, src: abs, module: isModule });
+        const co = __ptGetL(this, 'crossorigin');
+        __scriptOps.push({ op: 'load', id, src: abs, module: isModule, cors: co == null ? null : __s_toLowerCase(String(co)) === 'use-credentials' });
         return;
       }
       const code = this.textContent;

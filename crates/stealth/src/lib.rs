@@ -8321,12 +8321,7 @@ const FETCH_TEMPLATE: &str = r#"(() => {
     const id = fid++;
     // Implementation trace (`NOKK_TRACE_ENC=1`): the challenge's fetch requests.
     if (globalThis.__pt_encTrace) { try { (globalThis.__pt_parentConsole || console).error('[fetch] ' + Math.round(performance.now()) + 'ms #' + id + ' ' + (opts.method || 'GET') + ' ' + __s_slice(String(url), 0, 120) + ' opts=' + JSON.stringify({ mode: opts.mode, credentials: opts.credentials, cache: opts.cache, redirect: opts.redirect, headers: headerObj(opts.headers), signal: !!opts.signal, keepalive: opts.keepalive })); } catch (e) {} }
-    // The browser turns `cache` into headers: no-cache -> max-age=0,
-    // no-store/reload -> no-cache + Pragma. The challenge server sees them.
     const hdrs = headerObj(opts.headers);
-    const cacheMode = String(opts.cache || 'default');
-    if (cacheMode === 'no-cache' && !('cache-control' in hdrs)) hdrs['cache-control'] = 'max-age=0';
-    else if ((cacheMode === 'no-store' || cacheMode === 'reload') && !('cache-control' in hdrs)) { hdrs['cache-control'] = 'no-cache'; hdrs['pragma'] = 'no-cache'; }
     // Bytes travel as base64: `String(new Uint8Array(…))` is "1,2,3", which sent every
     // binary body (a protobuf, a beacon's ArrayBuffer) as digits and commas.
     let body = null, bodyB64 = false;
@@ -8400,10 +8395,20 @@ const FETCH_TEMPLATE: &str = r#"(() => {
       pending.set(id, { resolve, reject, url: req.url, cors });
       queue.push(req);
     });
+    // The browser turns `cache` into headers: no-cache -> max-age=0,
+    // no-store/reload -> no-cache + Pragma. They are the network layer's, not
+    // the page's: added after the CORS check, they never cause a preflight.
+    const cacheMode = String(opts.cache || 'default');
+    const cacheHeaders = () => {
+      const put = (k, v) => { if (!Object.keys(hdrs).some((h) => __s_toLowerCase(h) === k)) hdrs[k] = v; };
+      if (cacheMode === 'no-cache') put('cache-control', 'max-age=0');
+      else if (cacheMode === 'no-store' || cacheMode === 'reload') { put('pragma', 'no-cache'); put('cache-control', 'no-cache'); }
+    };
     if (cors && !cors.opaque) {
       const unsafe = Object.keys(hdrs).filter((k) => !safelisted(k, hdrs[k])).map((k) => __s_toLowerCase(k)).sort();
-      if (!SIMPLE_METHODS.has(method) || unsafe.length) return preflight(req.url, method, unsafe, creds).then(send);
+      if (!SIMPLE_METHODS.has(method) || unsafe.length) return preflight(req.url, method, unsafe, creds).then(() => { cacheHeaders(); return send(); });
     }
+    cacheHeaders();
     return send();
   };
   // The request side of CORS (Fetch spec, as Chrome implements it).

@@ -63,6 +63,9 @@ pub struct ParsedPage {
     pub scripts: Vec<Script>,
     /// When to run each of [`Self::scripts`], index for index.
     pub script_modes: Vec<ScriptMode>,
+    /// The `crossorigin` of each of [`Self::scripts`]: `None` without the
+    /// attribute, `Some(true)` for `use-credentials`.
+    pub script_cors: Vec<Option<bool>>,
     /// The document's `<!DOCTYPE …>`, if it had one: name, public id, system id.
     /// A page without one is in quirks mode and its `document.doctype` is null —
     /// both of which a fingerprint reads, so the difference has to survive the
@@ -225,7 +228,8 @@ pub fn parse(html: &str) -> ParsedPage {
         meta_hints,
         root,
         scripts,
-        script_modes,
+        script_modes: script_modes.iter().map(|(m, _)| *m).collect(),
+        script_cors: script_modes.iter().map(|(_, c)| *c).collect(),
         doctype,
         markup: html.to_string(),
         mode: quirks_name(dom.quirks_mode.get()),
@@ -265,7 +269,7 @@ fn push_json_str(out: &mut String, s: &str) {
 /// Write one node as JSON, recording any scripts encountered. Written
 /// straight into the string: building a `serde_json::Value` tree first cost
 /// 300 ms on a 1.2 MB article, six times the parse.
-fn serialize(node: &Handle, out: &mut String, scripts: &mut Vec<Script>, modes: &mut Vec<ScriptMode>) -> bool {
+fn serialize(node: &Handle, out: &mut String, scripts: &mut Vec<Script>, modes: &mut Vec<(ScriptMode, Option<bool>)>) -> bool {
     match &node.data {
         NodeData::Element {
             name,
@@ -299,6 +303,7 @@ fn serialize(node: &Handle, out: &mut String, scripts: &mut Vec<Script>, modes: 
                 } else {
                     ScriptMode::Blocking
                 };
+                let cors = attr("crossorigin").map(|v| v.trim().eq_ignore_ascii_case("use-credentials"));
                 let before = scripts.len();
                 // A `<script>` whose type is not JavaScript is a data block, not
                 // code: an import map, structured data, a template, a pile of
@@ -338,7 +343,7 @@ fn serialize(node: &Handle, out: &mut String, scripts: &mut Vec<Script>, modes: 
                     }
                 }
                 for _ in before..scripts.len() {
-                    modes.push(mode);
+                    modes.push((mode, cors));
                 }
             }
 
@@ -415,7 +420,7 @@ fn serialize(node: &Handle, out: &mut String, scripts: &mut Vec<Script>, modes: 
 }
 
 /// A node's children, comma-separated.
-fn serialize_children(node: &Handle, out: &mut String, scripts: &mut Vec<Script>, modes: &mut Vec<ScriptMode>) {
+fn serialize_children(node: &Handle, out: &mut String, scripts: &mut Vec<Script>, modes: &mut Vec<(ScriptMode, Option<bool>)>) {
     let mut first = true;
     for c in node.children.borrow().iter() {
         let mark = out.len();

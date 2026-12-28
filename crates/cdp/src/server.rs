@@ -2407,7 +2407,8 @@ fn network_events(
         .unwrap_or_default();
     let kind = match rec.resource_type.as_str() {
         "document" => "Document",
-        "script" => "Script",
+        "module" => "Script",
+        t if t.starts_with("script") => "Script",
         "websocket" => "WebSocket",
         "image" => "Image",
         "beacon" | "fetch" => "Fetch",

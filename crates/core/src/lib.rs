@@ -1396,6 +1396,36 @@ pub struct NetworkRecord {
     pub frame: Option<u32>,
 }
 
+/// The resource type of a script's request: how it runs decides Chrome's
+/// priority, `crossorigin` the mode (`Some(true)` is `use-credentials`).
+fn script_type(module: bool, blocking: bool, cors: Option<bool>) -> &'static str {
+    match (module, blocking, cors) {
+        (true, _, _) => "module",
+        (_, true, None) => "script",
+        (_, true, Some(false)) => "script-cors",
+        (_, true, Some(true)) => "script-cred",
+        (_, false, None) => "script-low",
+        (_, false, Some(false)) => "script-low-cors",
+        (_, false, Some(true)) => "script-low-cred",
+    }
+}
+
+/// The CORS check of an element's load: same origin, or an answer that names
+/// the page's origin (`*` only without credentials).
+fn cors_allows(page: &str, url: &str, headers: &std::collections::BTreeMap<String, String>, credentials: bool) -> bool {
+    let origin = |u: &str| url::Url::parse(u).ok().map(|u| u.origin());
+    let Some(mine) = origin(page) else { return true };
+    if origin(url).as_ref() == Some(&mine) {
+        return true;
+    }
+    let get = |name: &str| headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.trim());
+    match get("access-control-allow-origin") {
+        Some("*") => !credentials,
+        Some(o) => o == mine.ascii_serialization() && (!credentials || get("access-control-allow-credentials") == Some("true")),
+        None => false,
+    }
+}
+
 /// What kind of gate the page currently shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChallengeKind {
@@ -2169,6 +2199,11 @@ impl BrowserContext {
                 }
             };
             let script = &page.scripts[idx];
+            let script_ty = script_type(
+                matches!(script, nokk_dom::Script::ExternalModule(_)),
+                page.script_modes.get(idx).is_none_or(|m| *m == nokk_dom::ScriptMode::Blocking),
+                page.script_cors.get(idx).copied().flatten(),
+            );
             tracing::debug!(target: "nokk::load", idx, kind = match script {
                 nokk_dom::Script::InlineModule(_) => "inline module",
                 nokk_dom::Script::ExternalModule(_) => "module",
@@ -2232,7 +2267,7 @@ impl BrowserContext {
                     self.run_module(index, base_url, code.clone()).await
                 } else {
                     match resolve_url(&script_base, code) {
-                        Some(abs) => match self.with_frames_live(self.take_preloaded(preload.remove(&abs), &abs)).await {
+                        Some(abs) => match self.with_frames_live(self.take_preloaded(preload.remove(&abs), &abs, script_ty)).await {
                             Ok((_, source)) => self.run_module(index, &abs, source).await,
                             Err(e) => Err(EngineError::Js(e.to_string())),
                         },
@@ -2267,7 +2302,7 @@ impl BrowserContext {
                             self.record("GET", &abs, "script", 0, &[]);
                             continue;
                         }
-                        match self.with_frames_live(self.take_preloaded(preload.remove(&abs), &abs)).await {
+                        match self.with_frames_live(self.take_preloaded(preload.remove(&abs), &abs, script_ty)).await {
                             // `sourceURL` matters: without it every stack frame reads `<anonymous>` instead
                             // of the script URL, and the stack shape is part of the fingerprint.
                             Ok((_, code)) => {
@@ -3183,16 +3218,20 @@ impl BrowserContext {
                 // Initiator names as a browser gives them: `link` for a `<link>` stylesheet,
                 // `xmlhttprequest` for XHR, `img` only for real images. Pages read this list.
                 let initiator = match r.resource_type.as_str() {
-                    "script" => "script",
+                    "module" => "script",
+                    t if t.starts_with("script") => "script",
                     "xhr" => "xmlhttprequest",
-                    "fetch" => "fetch",
+                    "fetch" | "fetch-nocors" => "fetch",
                     "document" if top_document => "navigation",
                     "document" | "iframe" => "iframe",
                     "stylesheet" => "link",
                     "css" | "css-image" | "css-mask" => "css",
-                    "img" | "image" | "image-low" => "img",
+                    "img" | "image" | "image-low" | "image-cors" | "image-cors-low" => "img",
                     "font" => "css",
-                    "icon" | "websocket" | "beacon" => "other",
+                    "video" => "video",
+                    "audio" => "audio",
+                    "beacon" => "beacon",
+                    "icon" | "websocket" | "worker" | "link-module" => "other",
                     _ => "link",
                 };
                 serde_json::json!({
@@ -4891,7 +4930,7 @@ impl BrowserContext {
                 continue;
             }
             let module = op["module"].as_bool().unwrap_or(false);
-            let ty = if module { "module" } else { "script-low" };
+            let ty = script_type(module, false, op["cors"].as_bool());
             // To the network now; it runs once it has arrived (`run_arrived_scripts`).
             let mut req = self.get_request(&url, ty, None);
             req.context = Some(index);
@@ -5637,7 +5676,7 @@ impl BrowserContext {
             // Chrome's priority by how the script runs: parser-blocking
             // High, `async`/`defer` Low; a module is a CORS load.
             let blocking = page.script_modes.get(si).copied().unwrap_or(nokk_dom::ScriptMode::Blocking) == nokk_dom::ScriptMode::Blocking;
-            let ty = if module { "module" } else if blocking { "script" } else { "script-low" };
+            let ty = script_type(module, blocking, page.script_cors.get(si).copied().flatten());
             let Some(abs) = resolve_url(script_base, src) else { continue };
             if preload.contains_key(&abs)
                 || abs.starts_with("data:")
@@ -5713,6 +5752,11 @@ impl BrowserContext {
         // referrer; the document stays the one asking.
         let sheet = r["referrer"].as_str().filter(|s| s.starts_with("http"));
         let mut initiator = None;
+        if no_referrer && base.starts_with("http") {
+            // No `Referer` to read the asking origin from, but it still decides
+            // `Origin` and `Sec-Fetch-Site`.
+            initiator = Some(base.to_string());
+        }
         if !no_referrer && !headers.keys().any(|k| k.eq_ignore_ascii_case("referer")) {
             if let Some(sheet) = sheet {
                 headers.insert("Referer".to_string(), sheet.to_string());
@@ -6065,13 +6109,14 @@ impl BrowserContext {
         &self,
         pre: Option<Preloaded>,
         url: &str,
+        ty: &str,
     ) -> Result<(String, String), EngineError> {
         match pre {
             Some((started, handle)) => match handle.await {
-                Ok(sent) => self.finish_text(self.idx(), url, "script", started, sent),
-                Err(_) => self.fetch_text(url, "script").await,
+                Ok(sent) => self.finish_text(self.idx(), url, ty, started, sent),
+                Err(_) => self.fetch_text(url, ty).await,
             },
-            None => self.fetch_text(url, "script").await,
+            None => self.fetch_text(url, ty).await,
         }
     }
 
@@ -6087,7 +6132,9 @@ impl BrowserContext {
             "script" => (K::Script, Some(1), false),
             // Inserted, `async` or `defer`: Chrome starts these Low.
             "script-low" => (K::Script, Some(3), false),
-            "module" | "link-module" => (K::ModuleScript, Some(1), false),
+            // A classic script with `crossorigin` is a CORS load, a module's request.
+            "module" | "link-module" | "script-cors" | "script-cred" => (K::ModuleScript, Some(1), false),
+            "script-low-cors" | "script-low-cred" => (K::ModuleScript, Some(3), false),
             "worker" => (K::Worker, None, false),
             "xhr" | "fetch" => (K::Xhr, None, false),
             "fetch-nocors" => (K::XhrNoCors, None, false),
@@ -6191,7 +6238,7 @@ impl BrowserContext {
             omit_credentials: Self::wire_kind(resource_type).2,
             initiator: None,
             referrer_policy: self.referrer_policy_of(self.idx()),
-            credentials_include: None,
+            credentials_include: resource_type.ends_with("-cred").then_some(true),
             // A navigation nobody's page asked for is one a person asked for.
             third_party: false,
             user_activated: resource_type == "document" && referrer.is_none(),
@@ -6238,8 +6285,15 @@ impl BrowserContext {
                 };
                 // A script answered with an error status is not run: Chrome
                 // fires `error` on the element (a 404 page is not code).
-                if matches!(resource_type, "script" | "script-low" | "module") && !(200..300).contains(&resp.status) {
+                if (resource_type == "module" || resource_type.starts_with("script")) && !(200..300).contains(&resp.status) {
                     return Err(EngineError::Js(format!("script {url} answered {}", resp.status)));
+                }
+                // `crossorigin`: an answer that does not allow this origin is an error too.
+                if resource_type.ends_with("-cors") || resource_type.ends_with("-cred") {
+                    let page = self.base_url.lock().map(|b| b.clone()).unwrap_or_default();
+                    if !cors_allows(&page, &final_url, &resp.headers, resource_type.ends_with("-cred")) {
+                        return Err(EngineError::Js(format!("script {url} blocked by CORS policy")));
+                    }
                 }
                 let mut body = String::from_utf8_lossy(&resp.body).into_owned();
                 // A text or JSON document is shown the way Chrome builds it; the
