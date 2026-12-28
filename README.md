@@ -19,6 +19,7 @@ Also an MCP server for AI agents.
 [![Rust](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](https://www.rust-lang.org)
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
 [![Status: alpha](https://img.shields.io/badge/status-alpha-yellow.svg)](#project-status)
+[![koloss777/nokk MCP server](https://glama.ai/mcp/servers/koloss777/nokk/badges/score.svg)](https://glama.ai/mcp/servers/koloss777/nokk)
 
 <img src="docs/demo.svg" alt="curl gets 403 from a Cloudflare test page; nokk loads it, clears the challenge and prints the page behind it in about 5 seconds" width="760">
 
