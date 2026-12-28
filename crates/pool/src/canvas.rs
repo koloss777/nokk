@@ -699,6 +699,8 @@ pub struct TextMetrics {
     /// Line height for `line-height: normal`: ascent + descent + line gap
     /// (1.15 em for Liberation Sans).
     pub line: f64,
+    /// Ascent of the em box (see `skia::text::em_height`).
+    pub em_ascent: f64,
 }
 
 /// Cap per-side pixels so a hostile page can't request an absurd allocation.
@@ -1530,6 +1532,7 @@ pub fn measure_text(
     let none = ink_l > ink_r;
     let flat = ink_t > ink_b;
     TextMetrics {
+        em_ascent: bfonts.first().map_or(0.0, |b| crate::skia::text::em_height(b, eff).0 as f64),
         width,
         // Chrome truncates the left bound toward zero rather than rounding: ink
         // starting 0.8px right of origin gives 0, 1.5px gives -1.

@@ -10,10 +10,9 @@
 // [attr=val], *, plus descendant (space) and child (>) combinators and comma
 // lists.
 (() => {
-  // `Object`, `Reflect` and `Math` as they were before any page script: a page that
-  // wraps `Reflect.get` or `Object.keys` must not see the engine's own calls.
+  // `Object` and `Reflect` before a later layer teaches them to hide `__pt` names:
+  // the DOM works with those names.
   const Reflect = ((R) => { const o = {}; for (const k of R.ownKeys(R)) if (typeof k === 'string') o[k] = R[k]; return o; })(globalThis.Reflect);
-  const Math = ((M) => { const o = {}; for (const k of Reflect.ownKeys(M)) if (typeof k === 'string') o[k] = M[k]; return o; })(globalThis.Math);
   const Object = ((O) => {
     const o = function (v) { return O(v); };
     for (const k of O.getOwnPropertyNames(O)) if (typeof O[k] === 'function') O.defineProperty(o, k, { value: O[k], writable: true, enumerable: true, configurable: true });
@@ -17418,7 +17417,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
   class TextMetrics {}
   for (const k of TM_KEYS) {
     Object.defineProperty(TextMetrics.prototype, k, {
-      get() { return (__tmVals.get(this) || {})[k] || 0; },
+      get() { const v = (__tmVals.get(this) || {})[k]; return v === undefined ? 0 : v; },
       enumerable: false, configurable: true,
     });
   }
@@ -17426,15 +17425,21 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
   globalThis.TextMetrics = globalThis.__pt_native ? __pt_native(TextMetrics) : TextMetrics;
   globalThis.__pt_makeMetrics = (v) => {
     const m = Object.create(TextMetrics.prototype);
+    // Everything is measured from the point `textAlign` and `textBaseline` put
+    // the text at; signs of zero as Chrome's float32 arithmetic leaves them.
+    const f = Math.fround, asc = v.fontAscent || 0, desc = v.fontDescent || 0, w = v.width || 0;
+    const base = f({ top: v.emAscent, middle: (2 * v.emAscent - v.size) / 2, bottom: v.emAscent - v.size,
+      hanging: asc * 0.8, ideographic: -desc }[v.baseline] || 0);
+    const dx = v.align === 'right' ? -w : v.align === 'center' ? -w / 2 : 0;
     __tmVals.set(m, {
-      width: v.width || 0,
-      actualBoundingBoxLeft: v.left || 0, actualBoundingBoxRight: v.right || 0,
-      actualBoundingBoxAscent: v.ascent || 0, actualBoundingBoxDescent: v.descent || 0,
-      fontBoundingBoxAscent: v.fontAscent || 0, fontBoundingBoxDescent: v.fontDescent || 0,
-      alphabeticBaseline: 0,
+      width: w,
+      actualBoundingBoxLeft: (v.left || 0) - dx, actualBoundingBoxRight: (v.right || 0) + dx,
+      actualBoundingBoxAscent: v.ascent ? v.ascent - base : -base, actualBoundingBoxDescent: (v.descent || 0) + base,
+      fontBoundingBoxAscent: f(asc - base), fontBoundingBoxDescent: f(desc + base),
+      alphabeticBaseline: -base,
       // Chrome keeps the hanging baseline in float32 (10.399999618530273).
-      hangingBaseline: Math.fround((v.fontAscent || 0) * 0.8),
-      ideographicBaseline: -(v.fontDescent || 0),
+      hangingBaseline: f(f(asc * 0.8) - base),
+      ideographicBaseline: f(-desc - base),
     });
     return m;
   };

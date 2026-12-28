@@ -476,7 +476,7 @@ impl LineStyle {
 
 /// Canvas text (`fillText`): layers as for paths, glyphs as Skia on top of
 /// Fontations (see `text.rs`). `align`: 0 start/left, 1 center, 2 right/end;
-/// `baseline`: 0 alphabetic, 1 top/hanging, 2 middle, 3 bottom/ideographic.
+/// `baseline`: 0 alphabetic, 1 top, 2 middle, 3 bottom, 4 hanging, 5 ideographic.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_text(data: &mut [u8], w: u32, h: u32, fonts: &[&'static [u8]], glyphs: &[text::ShapedGlyph], width: f32, x: f32, y: f32, ctm: [f32; 6], eff: f32, align: u32, baseline: u32, line: Option<&LineStyle>, paint: &PaintKind, shadow: Option<Shadow>, mode: u32) -> bool {
     if !x.is_finite() || !y.is_finite() || glyphs.is_empty() || fonts.is_empty() {
@@ -525,10 +525,13 @@ pub fn draw_text(data: &mut [u8], w: u32, h: u32, fonts: &[&'static [u8]], glyph
         use skrifa::MetadataProvider;
         let met = font.metrics(skrifa::prelude::Size::new(eff), skrifa::prelude::LocationRef::default());
         let (asc, desc) = (met.ascent.round(), (-met.descent).round());
+        let (em_asc, em_desc) = text::em_height(fonts[0], eff);
         loc.y += match baseline {
-            1 => asc,
-            2 => (asc - desc) / 2.0,
-            3 => -desc,
+            1 => em_asc,
+            2 => (em_asc - em_desc) / 2.0,
+            3 => -em_desc,
+            4 => asc * 0.8,
+            5 => -desc,
             _ => 0.0,
         };
     }

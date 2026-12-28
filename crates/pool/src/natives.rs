@@ -389,7 +389,7 @@ fn canvas_measure_text(
     let bold = args.get(3).boolean_value(scope);
     let italic = args.get(4).boolean_value(scope);
     let m = crate::canvas::measure_text(&text, size, &families, bold, italic);
-    let out = v8::Array::new(scope, 8);
+    let out = v8::Array::new(scope, 9);
     for (i, v) in [
         m.width,
         m.left,
@@ -399,6 +399,7 @@ fn canvas_measure_text(
         m.font_ascent,
         m.font_descent,
         m.line,
+        m.em_ascent,
     ]
         .into_iter()
         .enumerate()

@@ -2435,7 +2435,7 @@ const NATURALIZE_TEMPLATE: &str = r#"(() => {
   // V8 aliases carry the original's name (`trimLeft.name === 'trimStart'`,
   // `Set.prototype.keys.name === 'values'`); must not be renamed.
   const ALIAS_NAME = (owner, key, f) => (key === 'trimLeft' && f.name === 'trimStart') || (key === 'trimRight' && f.name === 'trimEnd')
-    || (key === 'toGMTString' && f.name === 'toUTCString') || (key === 'keys' && f.name === 'values' && owner === Set.prototype);
+    || (key === 'toGMTString' && f.name === 'toUTCString') || (key === 'keys' && f.name === 'values' && owner === globalThis.Set.prototype);
   // Only `fn`, `guard` and `key` are captured: a context slot per member
   // counts, so the prototype and the promise flag are read when needed.
   const rejecting = (guard, key) => PROMISE_GETTERS.has(guard.name + '.' + keyName(key));
@@ -3935,6 +3935,31 @@ pub fn late_originals_script() -> String {
   } catch (e) {}
 })();"#
         .to_string()
+}
+
+/// Builtins as the engine's own scripts see them. A page may replace `Math.floor`
+/// or `Map.prototype.get`; without copies it would then watch the engine work
+/// (every `performance.now()` ran the page's `Math.floor`). Collections get a
+/// class with its own methods and no path to the page's prototype; code that
+/// hands a collection to the page takes `globalThis.Map`.
+pub fn own_builtins_script() -> &'static str {
+    r#"const Math = ((M) => { const o = {}; for (const k of globalThis.Reflect.ownKeys(M)) if (typeof k === 'string') o[k] = M[k]; return o; })(globalThis.Math);
+const { parseInt, parseFloat, isNaN, isFinite } = globalThis;
+const [Map, Set, WeakMap, WeakSet] = ((R, O) => {
+  const { construct, ownKeys, getPrototypeOf, setPrototypeOf } = R, { defineProperty, getOwnPropertyDescriptor } = O;
+  return [globalThis.Map, globalThis.Set, globalThis.WeakMap, globalThis.WeakSet].map((C) => {
+    const Own = class extends C {};
+    for (const k of ownKeys(C.prototype)) if (k !== 'constructor') defineProperty(Own.prototype, k, getOwnPropertyDescriptor(C.prototype, k));
+    setPrototypeOf(Own.prototype, null);
+    return Own;
+  });
+})(globalThis.Reflect, globalThis.Object);
+const [Reflect, Object, Number] = (({ ownKeys }, { defineProperty }) => [globalThis.Reflect, globalThis.Object, globalThis.Number].map((F) => {
+  const own = typeof F === 'function' ? function (v) { return F(v); } : {};
+  for (const k of ownKeys(F)) if (k === 'prototype') own.prototype = F.prototype; else if (typeof k === 'string' && k !== 'name' && k !== 'length') defineProperty(own, k, { value: F[k], writable: true, enumerable: true, configurable: true });
+  return own;
+}))(globalThis.Reflect, globalThis.Object);
+"#
 }
 
 /// `MediaStream`, its tracks and canvas/media `captureStream`, and members the
@@ -9462,8 +9487,8 @@ const FETCH_TEMPLATE: &str = r#"(() => {
           case 'Date': return keep(new Date(Date.prototype.getTime.call(x)));
           case 'RegExp': return keep(new RegExp(x.source, x.flags));
           case 'ArrayBuffer': return keep(__s_slice(x, 0));
-          case 'Map': { const m = keep(new Map()); for (const [k, val] of Map.prototype.entries.call(x)) m.set(walk(k), walk(val)); return m; }
-          case 'Set': { const st = keep(new Set()); for (const val of Set.prototype.values.call(x)) st.add(walk(val)); return st; }
+          case 'Map': { const m = keep(new globalThis.Map()); for (const [k, val] of globalThis.Map.prototype.entries.call(x)) m.set(walk(k), walk(val)); return m; }
+          case 'Set': { const st = keep(new globalThis.Set()); for (const val of globalThis.Set.prototype.values.call(x)) st.add(walk(val)); return st; }
           case 'Error': {
             let name = 'Error'; try { const n = x.name; if (ERR_NAMES.has(n)) name = n; } catch (e) {}
             const C = globalThis[name] || Error;
@@ -11312,12 +11337,11 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
   const SRGB_TO_LIN = (v) => (v <= 0.04045 ? v / 12.92 : Math.sign(v) * Math.pow((Math.abs(v) + 0.055) / 1.055, 2.4));
   const LIN_TO_SRGB = (v) => (Math.abs(v) <= 0.0031308 ? v * 12.92
     : Math.sign(v) * (1.055 * Math.pow(Math.abs(v), 1 / 2.4) - 0.055));
-  // Linear space matrices, both via XYZ D65, pre-folded.
-  const P3_TO_SRGB = [1.2249401762805587, -0.2249401762805586, 0,
-    -0.04205697751790907, 1.0420569775179091, 0,
-    -0.019636239203287, -0.07863715131854902, 1.0982734115802371];
-  const SRGB_TO_P3 = [0.8224621, 0.1775380, 0, 0.0331941, 0.9668058, 0,
-    0.0170827, 0.0723974, 0.9105199];
+  // Skia's own matrices (through XYZ D50), in float32.
+  const P3_TO_SRGB = [1.22481636, -0.225114843, 0.000004016025, -0.0420382574, 1.04214723, 0.0000113177572,
+    -0.0196234812, -0.0786356604, 1.09841922].map(Math.fround);
+  const SRGB_TO_P3 = [0.822547143, 0.177678533, -0.00000483812764, 0.033179818, 0.966723752, -0.0000100821212,
+    0.0170703088, 0.0723818654, 0.910398413].map(Math.fround);
   const applyM = (m, r, g, b) => [
     m[0] * r + m[1] * g + m[2] * b,
     m[3] * r + m[4] * g + m[5] * b,
@@ -11329,6 +11353,48 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
     const lin = rgb.map(SRGB_TO_LIN);
     const out = applyM(from === 'display-p3' ? P3_TO_SRGB : SRGB_TO_P3, lin[0], lin[1], lin[2]);
     return out.map(LIN_TO_SRGB);
+  };
+  // The same on canvas pixels, where Skia approximates the power function; the
+  // error is what a half-float read shows.
+  const F32 = new Float32Array(1), I32 = new Int32Array(F32.buffer), fr = Math.fround;
+  const skPow = (x, y) => {
+    if (x <= 0) return 0;
+    if (x === 1) return 1;
+    F32[0] = x;
+    const e = fr(I32[0] * fr(1 / 8388608));
+    I32[0] = (I32[0] & 0x7FFFFF) | 0x3F000000;
+    const m = F32[0];
+    const l = fr(fr(fr(e - fr(124.225514990)) - fr(fr(1.498030302) * m)) - fr(fr(1.725879990) / fr(fr(0.3520887068) + m)));
+    const p = fr(l * fr(y)), t = fr(p - Math.floor(p));
+    const v = fr(fr(fr(p + fr(121.274057500)) - fr(fr(1.490129070) * t)) + fr(fr(27.728023300) / fr(fr(4.84252568) - t)));
+    I32[0] = Math.round(fr(8388608 * v));
+    return F32[0];
+  };
+  const skCurve = (x, g, a, b, c, d, e) => {
+    const s = x < 0 ? -1 : 1, v = Math.abs(fr(x));
+    return s * (v <= fr(d) ? fr(fr(c) * v) : fr(skPow(fr(fr(fr(a) * v) + fr(b)), g) + fr(e)));
+  };
+  const skConvert = (rgb, from, to) => {
+    if (from === to) return rgb.map(fr);
+    const l = rgb.map((v) => skCurve(v, 2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045, 0));
+    const m = from === 'display-p3' ? P3_TO_SRGB : SRGB_TO_P3;
+    return [0, 3, 6].map((i) => fr(fr(fr(m[i] * l[0]) + fr(m[i + 1] * l[1])) + fr(m[i + 2] * l[2])))
+      .map((v) => skCurve(v, 0.416666657, 1.13728311, 0, 12.92, 0.0031308, -0.0549999997));
+  };
+  const clampByte = (v) => Math.floor(fr(fr(Math.max(0, Math.min(1, v))) * 255) + 0.5);
+  // A fill as the canvas keeps it: premultiplied, in bytes or half floats.
+  const storeColor = (c, space, half) => {
+    const rgb = skConvert(convertSpace(c.rgb, c.space, 'srgb'), 'srgb', space);
+    const box = half && globalThis.Float16Array ? new globalThis.Float16Array(1) : null;
+    if (box) {
+      if (!(c.a > 0)) return { rgb: [0, 0, 0], a: 0 };
+      const inv = fr(1 / fr(c.a));
+      return { rgb: rgb.map((v) => { box[0] = fr(v * fr(c.a)); return fr(box[0] * inv); }), a: c.a };
+    }
+    const u = fr(1 / 255), a8 = clampByte(c.a), al = fr(a8 * u);
+    if (!a8) return { rgb: [0, 0, 0], a: 0 };
+    const inv = fr(1 / al);
+    return { rgb: rgb.map((v) => fr(fr(clampByte(fr(fr(Math.max(0, Math.min(1, v))) * fr(c.a))) * u) * inv)), a: al };
   };
   // `color(<space> r g b / a)` and all the usual notations as numbers from 0
   // to 1 in the named space.
@@ -12017,7 +12083,7 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
       if (S.native && S.textOps) {
         const a = this.textAlign, b = this.textBaseline;
         const ai = a === 'center' ? 1 : (a === 'right' || a === 'end') ? 2 : 0;
-        const bi = (b === 'top' || b === 'hanging') ? 1 : b === 'middle' ? 2 : (b === 'bottom' || b === 'ideographic') ? 3 : 0;
+        const bi = { top: 1, middle: 2, bottom: 3, hanging: 4, ideographic: 5 }[b] || 0;
         const g = gradOf(style);
         if (S.textOps(t, +x || 0, +y || 0, M, size, fontFamily(this.font), fontBold(this.font), fontItalic(this.font),
             !!stroke, Math.max(0, +this.lineWidth || 1), g ? [0, 0, 0, 255] : rgba, g ? encodeGrad(g) : [], shadowOf(this), modeOf(this), ai, bi,
@@ -12133,7 +12199,7 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
         if (!gradOf(fs) && plain() && (+x || 0) <= 0 && (+y || 0) <= 0 &&
             (+w || 0) >= (canvas.width | 0) && (+h || 0) >= (canvas.height | 0)) {
           const c = parseColorFloat(fs);
-          uniform = { rgb: convertSpace(c.rgb, c.space, CS), a: c.a };
+          uniform = storeColor(c, CS, CT === 'float16');
         }
       },
       clearRect(x, y, w, h) {
@@ -12320,12 +12386,15 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
         // A `TextMetrics`, not a literal: the page reads the object's name.
         // The constructor computes the baselines.
         const mk = globalThis.__pt_makeMetrics || ((v) => v);
+        const rtl = this.direction === 'rtl', al = this.textAlign;
+        const place = { size, baseline: this.textBaseline, emAscent: m ? m[8] : size * 0.7758,
+          align: al === 'start' ? (rtl ? 'right' : 'left') : al === 'end' ? (rtl ? 'left' : 'right') : al };
         if (!m) {
           const w = String(t).length * 6.7;
-          return mk({ width: w, left: 0, right: w, ascent: size * 0.7, descent: size * 0.2,
+          return mk({ ...place, width: w, left: 0, right: w, ascent: size * 0.7, descent: size * 0.2,
                       fontAscent: size * 0.9, fontDescent: size * 0.2 });
         }
-        return mk({ width: m[0], left: m[1], right: m[2], ascent: m[3], descent: m[4],
+        return mk({ ...place, width: m[0], left: m[1], right: m[2], ascent: m[3], descent: m[4],
                     fontAscent: m[5], fontDescent: m[6] });
       },
       getImageData(x, y, w, h) {
@@ -12363,7 +12432,7 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
         if (uniform) {
           // The canvas is a uniform color: the exact value is known, and
           // conversion to the requested space uses it rather than bytes.
-          const v = convertSpace(uniform.rgb, CS, want);
+          const v = skConvert(uniform.rgb, CS, want);
           const n = Math.max(0, w * h * 4);
           if (half) {
             const f = new globalThis.Float16Array(n);
@@ -12371,27 +12440,8 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
             return makeImageData(f, w, h, want, 'rgba-float16');
           }
           const u = new Uint8ClampedArray(n);
-          // The browser's rounding depends on the space (measured, not
-          // derived): on an sRGB canvas 0.5 reads as 128, on display-p3 as 127,
-          // while 0.25 gives 64 in both. So in p3 half rounds down, in sRGB up.
-          const down = want === 'display-p3';
-          const b8 = (t) => {
-            const x = Math.max(0, Math.min(1, t)) * 255;
-            return down ? Math.floor(x + 0.5 - 1e-9) : Math.round(x);
-          };
-          const al = b8(uniform.a);
-          // The canvas stores translucent colors premultiplied, so they come
-          // back changed: 136 at alpha 128 reads as 135. The fast path must
-          // reproduce this too.
-          const trip = (t) => {
-            const c = b8(t);
-            if (al >= 255 || al === 0) return al === 0 ? 0 : c;
-            const pm = Math.floor((c * al + 127) / 255);
-            return Math.min(255, Math.floor((pm * 255 + al / 2) / al));
-          };
-          for (let i = 0; i < n; i += 4) {
-            u[i] = trip(v[0]); u[i + 1] = trip(v[1]); u[i + 2] = trip(v[2]); u[i + 3] = al;
-          }
+          const px = [...v.map(clampByte), clampByte(uniform.a)];
+          for (let i = 0; i < n; i++) u[i] = px[i & 3];
           return makeImageData(u, w, h, want, o && o.pixelFormat);
         }
         const out = S.read(x, y, w, h, new Uint8ClampedArray(Math.max(0, w * h * 4)));
@@ -12523,6 +12573,224 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
   };
 
   const GL_ARITY = __GL_ARITY__;
+  // WebGL's argument and state checks. A bad call raises an error flag, does
+  // nothing and has a set answer; pages (and Turnstile) make such calls on
+  // purpose and read `getError()`. The checks also keep bad values away from
+  // the native context, which aborts on some of them.
+  const glChecks = (gl, ver) => {
+    const ENUM = 0x500, VALUE = 0x501, OPER = 0x502, two = ver === 2;
+    const flags = [];
+    const own = new WeakMap(), gone = new WeakSet(), S = new WeakMap(), P = new WeakMap(), B = new WeakMap();
+    const inside = (list) => { const s = new Set(list); return (v) => s.has(v >>> 0); };
+    const range = (a, b) => (v) => { v = v >>> 0; return v >= a && v <= b; };
+    const max = (pn) => gl.getParameter(pn);
+    const raw = {};
+    const bufT = inside(two ? [0x8892, 0x8893, 0x8F36, 0x8F37, 0x88EB, 0x88EC, 0x8A11, 0x8C8E] : [0x8892, 0x8893]);
+    const texT = inside(two ? [0xDE1, 0x8513, 0x806F, 0x8C1A] : [0xDE1, 0x8513]);
+    const imgT = (v) => { v = v >>> 0; return v === 0xDE1 || (v >= 0x8515 && v <= 0x851A); };
+    const fbT = inside(two ? [0x8D40, 0x8CA8, 0x8CA9] : [0x8D40]);
+    const usage = inside(two ? [0x88E0, 0x88E4, 0x88E8, 0x88E1, 0x88E5, 0x88E9, 0x88E2, 0x88E6, 0x88EA] : [0x88E0, 0x88E4, 0x88E8]);
+    const caps = inside(two ? [0xBE2, 0xB44, 0xB71, 0xBD0, 0x8037, 0x809E, 0x80A0, 0xC11, 0xB90, 0x8C89]
+      : [0xBE2, 0xB44, 0xB71, 0xBD0, 0x8037, 0x809E, 0x80A0, 0xC11, 0xB90]);
+    const cmp = range(0x200, 0x207), face = inside([0x404, 0x405, 0x408]);
+    const sop = inside([0, 0x1E00, 0x1E01, 0x1E02, 0x1E03, 0x150A, 0x8507, 0x8508]);
+    const eq = inside([0x8006, 0x800A, 0x800B, 0x8007, 0x8008]);
+    const factor = (v) => { v = v >>> 0; return v <= 1 || (v >= 0x300 && v <= 0x308) || (v >= 0x8001 && v <= 0x8004); };
+    const isColor = (v) => (v | 0) === 0x8001 || (v | 0) === 0x8002, isAlpha = (v) => (v | 0) === 0x8003 || (v | 0) === 0x8004;
+    const mixed = (s, d) => (isColor(s) && isAlpha(d)) || (isAlpha(s) && isColor(d));
+    const nullable = inside([0x8894, 0x8895, 0x8069, 0x8514, 0x8CA6, 0x8CA7, 0x8CAA, 0x8B8D, 0x85B5, 0x8F36, 0x8F37,
+      0x88ED, 0x88EF, 0x8A28, 0x8C8F, 0x8E25, 0x8919, 0x806A, 0x8C1D]);
+    let buffers = {}, unit = 0, fb = null, fbRead = null, rb = null, prog = null;
+    const units = [];
+    const texOf = (t) => { const v = t >>> 0; return (units[unit] || {})[v >= 0x8515 && v <= 0x851A ? 0x8513 : v] || null; };
+    const enabled = new Set([0xBD0]);
+    const usable = (o) => o == null || (own.get(o) === gl && !gone.has(o));
+    const attribs = max(0x8869);
+    const badName = (n) => (/^(gl_|webgl_|_webgl_)/.test(String(n)) ? [OPER] : null);
+    const attrIndex = (i) => ((i >>> 0) >= attribs ? [VALUE] : null);
+    const program = (p) => (!P.has(p) || !usable(p) ? [OPER, null] : null);
+    const size = (o) => (typeof o === 'number' ? o : o && o.byteLength !== undefined ? o.byteLength : 0);
+    const texParam = (t, pn, v) => {
+      if (!texT(t)) return [ENUM];
+      if (!texOf(t)) return [OPER];
+      pn = pn >>> 0; v = v | 0;
+      if (pn === 0x2800) return v === 0x2600 || v === 0x2601 ? null : [ENUM];
+      if (pn === 0x2801) return v === 0x2600 || v === 0x2601 || (v >= 0x2700 && v <= 0x2703) ? null : [ENUM];
+      if (pn === 0x2802 || pn === 0x2803 || (two && pn === 0x8072)) return v === 0x2901 || v === 0x812F || v === 0x8370 ? null : [ENUM];
+      if (pn === 0x84FE) return null;
+      return two && inside([0x813A, 0x813B, 0x813C, 0x813D, 0x884C, 0x884D])(pn) ? null : [ENUM];
+    };
+    const formats = inside(two ? [0x1903, 0x8D94, 0x8227, 0x8228, 0x1907, 0x8D98, 0x1908, 0x8D99, 0x1902, 0x84F9, 0x1906, 0x1909, 0x190A, 0x8C40, 0x8C42]
+      : [0x1906, 0x1907, 0x1908, 0x1909, 0x190A, 0x1902, 0x84F9, 0x8C40, 0x8C42]);
+    const draw = (mode) => (!prog ? [OPER] : !range(0, 6)(mode) ? [ENUM] : null);
+    // Each check answers null (go on) or [error, result].
+    const checks = {
+      getParameter: null,
+      getVertexAttrib: (i, pn) => ((i >>> 0) >= attribs ? [VALUE, null]
+        : inside(two ? [0x8626, 0x8622, 0x8623, 0x8624, 0x8625, 0x886A, 0x889F, 0x88FE, 0x88FD] : [0x8626, 0x8622, 0x8623, 0x8624, 0x8625, 0x886A, 0x889F, 0x88FE])(pn) ? null : [ENUM, null]),
+      getVertexAttribOffset: (i, pn) => ((i >>> 0) >= attribs ? [VALUE, 0] : (pn >>> 0) !== 0x8645 ? [ENUM, 0] : null),
+      enableVertexAttribArray: attrIndex, disableVertexAttribArray: attrIndex,
+      vertexAttribPointer: (i, n, type, norm, stride, off) => {
+        if ((i >>> 0) >= attribs) return [VALUE];
+        if (!buffers[0x8892]) return +off ? [OPER] : null;
+        if (!(n >= 1 && n <= 4) || stride < 0 || stride > 255 || off < 0) return [VALUE];
+        const unitSize = { 0x1400: 1, 0x1401: 1, 0x1402: 2, 0x1403: 2, 0x1406: 4, ...(two ? { 0x1404: 4, 0x1405: 4, 0x140B: 2, 0x8D9F: 4, 0x8368: 4 } : {}) }[type >>> 0];
+        return !unitSize ? [ENUM] : stride % unitSize || off % unitSize ? [OPER] : null;
+      },
+      viewport: (x, y, w, h) => (w < 0 || h < 0 ? [VALUE] : null), scissor: (x, y, w, h) => (w < 0 || h < 0 ? [VALUE] : null),
+      clear: (m) => ((m >>> 0) & ~0x4500 ? [VALUE] : null),
+      enable: (c) => (caps(c) ? null : [ENUM]), disable: (c) => (caps(c) ? null : [ENUM]), isEnabled: (c) => (caps(c) ? null : [ENUM, false]),
+      bindTexture: (t, o) => (!usable(o) ? [OPER] : texT(t) ? null : [ENUM]),
+      bindBuffer: (t, o) => {
+        if (!usable(o)) return [OPER];
+        if (!bufT(t)) return [ENUM];
+        const b = o && B.get(o);
+        return b && b.kind !== undefined && b.kind !== ((t >>> 0) === 0x8893) && (t >>> 0) !== 0x8F36 && (t >>> 0) !== 0x8F37 ? [OPER] : null;
+      },
+      bindFramebuffer: (t, o) => (!usable(o) ? [OPER] : fbT(t) ? null : [ENUM]),
+      bindRenderbuffer: (t, o) => (!usable(o) ? [OPER] : (t >>> 0) === 0x8D41 ? null : [ENUM]),
+      bindVertexArray: (o) => (usable(o) ? null : [OPER]),
+      createShader: (t) => ((t >>> 0) === 0x8B31 || (t >>> 0) === 0x8B30 ? null : [ENUM, null]),
+      activeTexture: (u) => ((u >>> 0) - 0x84C0 >= 0 && (u >>> 0) - 0x84C0 < max(0x8B4D) ? null : [ENUM]),
+      lineWidth: (w) => (w > 0 ? null : [VALUE]),
+      depthFunc: (f) => (cmp(f) ? null : [ENUM]), cullFace: (f) => (face(f) ? null : [ENUM]),
+      frontFace: (f) => ((f >>> 0) === 0x900 || (f >>> 0) === 0x901 ? null : [ENUM]),
+      depthRange: (n, f) => (n > f ? [OPER] : null),
+      blendEquation: (e) => (eq(e) ? null : [ENUM]), blendEquationSeparate: (a, b) => (eq(a) && eq(b) ? null : [ENUM]),
+      blendFunc: (s, d) => (!factor(s) || !factor(d) ? [ENUM] : mixed(s, d) ? [OPER] : null),
+      blendFuncSeparate: (s, d, a, b) => (![s, d, a, b].every(factor) ? [ENUM] : mixed(s, d) ? [OPER] : null),
+      hint: (t, m) => (((t >>> 0) === 0x8192 || (t >>> 0) === 0x8B8B) && range(0x1100, 0x1102)(m) ? null : [ENUM]),
+      stencilFunc: (f) => (cmp(f) ? null : [ENUM]), stencilFuncSeparate: (c, f) => (face(c) && cmp(f) ? null : [ENUM]),
+      stencilOp: (a, b, c) => (sop(a) && sop(b) && sop(c) ? null : [ENUM]), stencilOpSeparate: (f, a, b, c) => (face(f) && sop(a) && sop(b) && sop(c) ? null : [ENUM]),
+      pixelStorei: (pn, v) => {
+        pn = pn >>> 0;
+        if (pn === 0xCF5 || pn === 0xD05) return v === 1 || v === 2 || v === 4 || v === 8 ? null : [VALUE];
+        if (pn === 0x9240 || pn === 0x9241 || pn === 0x9243) return null;
+        return two && inside([0xCF2, 0xCF3, 0xCF4, 0x806D, 0x806E, 0xD02, 0xD03, 0xD04])(pn) ? (v < 0 ? [VALUE] : null) : [ENUM];
+      },
+      drawArrays: (m, first, n) => draw(m) || (first < 0 || n < 0 ? [VALUE] : null),
+      drawElements: (m, n, type, off) => draw(m) || (!inside(two ? [0x1401, 0x1403, 0x1405] : [0x1401, 0x1403, 0x1405])(type) ? [ENUM]
+        : n < 0 || off < 0 ? [VALUE] : !buffers[0x8893] ? [OPER] : null),
+      bufferData: (t, d, u) => {
+        if (!bufT(t)) return [ENUM];
+        if (!buffers[t >>> 0]) return [OPER];
+        if (d === null || d === undefined || d < 0) return [VALUE];
+        return usage(u) ? null : [ENUM];
+      },
+      bufferSubData: (t, off, d) => {
+        if (!bufT(t)) return [ENUM];
+        const b = buffers[t >>> 0];
+        return !b ? [OPER] : off < 0 || +off + size(d) > (B.get(b) || {}).size ? [VALUE] : null;
+      },
+      getBufferParameter: (t, pn) => {
+        if (!bufT(t)) return [ENUM, null];
+        if ((pn >>> 0) !== 0x8764 && (pn >>> 0) !== 0x8765) return [ENUM, null];
+        return buffers[t >>> 0] ? null : [OPER, 0];
+      },
+      getTexParameter: (t, pn) => (!texT(t) ? [ENUM, null] : !texOf(t) ? [OPER, null] : null),
+      texParameteri: texParam, texParameterf: texParam,
+      generateMipmap: (t) => (!texT(t) ? [ENUM] : texOf(t) ? null : [OPER]),
+      texImage2D: function (t, level, inner, w, h, border, format, type) {
+        if (!imgT(t)) return [ENUM];
+        if (!texOf(t)) return [OPER];
+        if (!(level >= 0 && level <= 14)) return [VALUE];
+        if (arguments.length < 9) return null;
+        const side = max(0xD33);
+        if (w < 0 || h < 0 || w > side || h > side || border) return [VALUE];
+        if (!two && !formats(inner)) return [VALUE];
+        return !formats(format) ? [two && (inner >>> 0) < 0x1900 ? VALUE : ENUM] : null;
+      },
+      texSubImage2D: (t) => (!imgT(t) ? [ENUM] : texOf(t) ? null : [OPER]),
+      getRenderbufferParameter: (t) => ((t >>> 0) !== 0x8D41 ? [ENUM, null] : rb ? null : [OPER, null]),
+      renderbufferStorage: (t, f, w, h) => ((t >>> 0) !== 0x8D41 ? [ENUM] : !rb ? [OPER] : w < 0 || h < 0 || w > max(0x84E8) || h > max(0x84E8) ? [VALUE] : null),
+      getFramebufferAttachmentParameter: (t, a) => (!fbT(t) ? [ENUM, null] : fb ? null : !two ? [OPER, null] : inside([0x405, 0x1800, 0x1801, 0x1802])(a) ? null : [ENUM, null]),
+      framebufferRenderbuffer: (t, a, r, o) => (!fbT(t) || (r >>> 0) !== 0x8D41 ? [ENUM] : !fb || !usable(o) ? [OPER] : null),
+      framebufferTexture2D: (t, a, k, o) => (!fbT(t) || !imgT(k) ? [ENUM] : !fb || !usable(o) ? [OPER] : null),
+      checkFramebufferStatus: (t) => (fbT(t) ? null : [ENUM, 0]),
+      readPixels: (x, y, w, h, format, type, dst) => {
+        if (two && (typeof dst === 'number' || buffers[0x88EB])) return buffers[0x88EB] ? null : [OPER];
+        if (!dst) return [VALUE];
+        if (!formats(format)) return [ENUM];
+        if (w < 0 || h < 0) return [VALUE];
+        const want = { 0x1401: ['Uint8Array', 'Uint8ClampedArray'], 0x1406: ['Float32Array'], 0x140B: ['Uint16Array'] }[type >>> 0];
+        if (!want && !inside([0x1400, 0x1402, 0x1403, 0x1404, 0x1405, 0x8033, 0x8034, 0x8363, 0x8368, 0x8C3B])(type)) return [ENUM];
+        if (want && __s_indexOf(want, dst.constructor && dst.constructor.name) < 0) return [OPER];
+        return want && dst.length < w * h * ({ 0x1908: 4, 0x1907: 3 }[format >>> 0] || 1) ? [OPER] : null;
+      },
+      getShaderPrecisionFormat: (s, p) => (((s >>> 0) === 0x8B30 || (s >>> 0) === 0x8B31) && range(0x8DF0, 0x8DF5)(p) ? null : [ENUM, null]),
+      useProgram: (p) => (p == null ? null : program(p) ? [OPER] : P.get(p).linked ? null : [OPER]),
+      linkProgram: program,
+      getProgramParameter: (p, pn) => program(p) || (inside(two ? [0x8B80, 0x8B82, 0x8B83, 0x8B85, 0x8B86, 0x8B89, 0x8C7F, 0x8C83, 0x8A36, 0x91B1]
+        : [0x8B80, 0x8B82, 0x8B83, 0x8B85, 0x8B86, 0x8B89, 0x91B1])(pn) ? null : [ENUM, null]),
+      getAttribLocation: (p, n) => (program(p) ? [OPER, -1] : !P.get(p).linked ? [OPER, -1] : badName(n) ? [0, -1] : null),
+      getUniformLocation: (p) => program(p) || (P.get(p).linked ? null : [OPER, null]),
+      getActiveAttrib: (p) => program(p) || (P.get(p).linked ? null : [VALUE, null]),
+      getActiveUniform: (p) => program(p) || (P.get(p).linked ? null : [VALUE, null]),
+      bindAttribLocation: (p, i, n) => program(p) || attrIndex(i) || badName(n),
+      getShaderParameter: (s, pn) => (!S.has(s) || !usable(s) ? [OPER, null] : inside([0x8B4F, 0x8B80, 0x8B81, 0x91B1])(pn) ? null : [ENUM, null]),
+      attachShader: (p, s) => program(p) || (!S.has(s) || !usable(s) || P.get(p).shaders.some((x) => x === s || S.get(x).type === S.get(s).type) ? [OPER] : null),
+      detachShader: (p, s) => program(p) || (__s_indexOf(P.get(p).shaders, s) < 0 ? [OPER] : null),
+    };
+    for (let n = 1; n <= 4; n++) {
+      checks['vertexAttrib' + n + 'f'] = attrIndex;
+      checks['vertexAttrib' + n + 'fv'] = (i, a) => (!a || a.length < n ? [VALUE] : attrIndex(i));
+    }
+    // What an accepted call changes, and answers only this state can give.
+    const drop = (o) => { if (o && own.get(o) === gl) gone.add(o); };
+    const then = {
+      createShader: (r, t) => { S.set(r, { type: t >>> 0, compiled: false }); },
+      createProgram: (r) => { P.set(r, { shaders: [], linked: false }); },
+      createBuffer: (r) => { B.set(r, { size: 0, usage: 0x88E4 }); },
+      compileShader: (r, s) => { if (S.has(s)) S.get(s).compiled = raw.getShaderParameter ? raw.getShaderParameter.call(gl, s, 0x8B81) !== false : true; },
+      getShaderParameter: (r, s, pn) => ({ 0x8B4F: S.get(s).type, 0x8B80: false, 0x8B81: S.get(s).compiled, 0x91B1: true }[pn >>> 0]),
+      attachShader: (r, p, s) => { P.get(p).shaders.push(s); },
+      detachShader: (r, p, s) => { const l = P.get(p).shaders; l.splice(__s_indexOf(l, s), 1); },
+      linkProgram: (r, p) => {
+        const d = P.get(p), kinds = d.shaders.map((s) => S.get(s));
+        d.linked = kinds.length === 2 && kinds.every((s) => s.compiled) && (raw.getProgramParameter ? raw.getProgramParameter.call(gl, p, 0x8B82) !== false : true);
+        d.log = kinds.some((s) => s.compiled) ? '' : 'No compiled shaders.\n\0';
+      },
+      getProgramParameter: (r, p, pn) => ({ 0x8B80: false, 0x8B82: P.get(p).linked, 0x8B83: false, 0x8B85: P.get(p).shaders.length, 0x91B1: true }[pn >>> 0]),
+      getProgramInfoLog: (r, p) => (P.has(p) && !P.get(p).linked && P.get(p).log) || undefined,
+      useProgram: (r, p) => { prog = p || null; },
+      bindBuffer: (r, t, o) => { buffers[t >>> 0] = o || null; const b = o && B.get(o); if (b && b.kind === undefined) b.kind = (t >>> 0) === 0x8893; },
+      bufferData: (r, t, d, u) => { const b = B.get(buffers[t >>> 0]); if (b) { b.size = size(d); b.usage = u >>> 0; } },
+      getBufferParameter: (r, t, pn) => { const b = B.get(buffers[t >>> 0]) || {}; return (pn >>> 0) === 0x8764 ? b.size : b.usage; },
+      activeTexture: (r, u) => { unit = (u >>> 0) - 0x84C0; },
+      bindTexture: (r, t, o) => { (units[unit] || (units[unit] = {}))[t >>> 0] = o || null; },
+      bindFramebuffer: (r, t, o) => { fb = o || null; },
+      bindRenderbuffer: (r, t, o) => { rb = o || null; },
+      enable: (r, c) => { enabled.add(c >>> 0); }, disable: (r, c) => { enabled.delete(c >>> 0); }, isEnabled: (r, c) => enabled.has(c >>> 0),
+      getVertexAttribOffset: () => 0,
+      deleteBuffer: (r, o) => { drop(o); for (const k of Object.keys(buffers)) if (buffers[k] === o) buffers[k] = null; },
+      deleteTexture: (r, o) => { drop(o); for (const u of units) if (u) for (const k of Object.keys(u)) if (u[k] === o) u[k] = null; },
+      deleteFramebuffer: (r, o) => { drop(o); if (fb === o) fb = null; },
+      deleteRenderbuffer: (r, o) => { drop(o); if (rb === o) rb = null; },
+      deleteVertexArray: (r, o) => drop(o),
+      deleteShader: (r, o) => { if (o && S.has(o) && !S.get(o).kept) drop(o); },
+      deleteProgram: (r, o) => { if (o !== prog) drop(o); },
+      // A vertex array carries its own element buffer binding.
+      bindVertexArray: (r, o) => { const v = o || gl; then.vao = then.vao || new Map(); then.vao.set(then.now || gl, buffers[0x8893] || null); then.now = v; buffers[0x8893] = then.vao.get(v) || null; },
+      getTexParameter: (r) => { if (r === null) flag(ENUM); return undefined; },
+      getParameter: (r, pn) => { if (r === null && !nullable(pn)) flag(ENUM); return undefined; },
+    };
+    const flag = (code) => { if (code && __s_indexOf(flags, code) < 0) flags.push(code); };
+    for (const name of new Set(Object.keys(checks).concat(Object.keys(then), Object.getOwnPropertyNames(gl).filter((k) => __s_slice(k, 0, 6) === 'create')))) {
+      if (name === 'vao' || name === 'now') continue;
+      const f = typeof gl[name] === 'function' ? gl[name] : function () {};
+      raw[name] = f;
+      const check = checks[name], next = then[name], makes = __s_slice(name, 0, 6) === 'create';
+      gl[name] = function () {
+        const bad = check && check.apply(null, arguments);
+        if (bad) { flag(bad[0]); return bad[1]; }
+        const r = f.apply(this, arguments);
+        if (makes && r && typeof r === 'object') own.set(r, gl);
+        const v = next && next(r, ...arguments);
+        return v === undefined ? r : v;
+      };
+    }
+    gl.getError = function () { return flags.length ? flags.shift() : 0; };
+  };
   // Lost WebGL context (WEBGL_lose_context.loseContext): in Chrome
   // webglcontextlost fires immediately, isContextLost is true, getError
   // returns CONTEXT_LOST_WEBGL (0x9242) once, queries return null, and
@@ -13130,6 +13398,7 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
         after('blendColor', function () { const v = gl.getParameter(0x8005); if (v && v.length === 4) { for (let k = 0; k < 4; k++) v[k] = Math.min(1, Math.max(0, v[k])); } });
       }
     }
+    glChecks(gl, ver);
     const impl = maskProto(gl);
     const Ctor = ver === 2 ? globalThis.WebGL2RenderingContext : globalThis.WebGLRenderingContext;
     return publishGL(impl, Ctor, ver === 2 ? GL2_CONSTS : GL1_CONSTS, ver === 2 ? GL2_METHODS : GL1_METHODS);
@@ -15738,13 +16007,14 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
   const origHOP = Object.prototype.hasOwnProperty;
   const drop = (arr) => arr.filter((k) => !__ptHidden(k));
 
-  Object.getOwnPropertyNames = mask(function getOwnPropertyNames(o) { return drop(origGOPN(o)); }, 'getOwnPropertyNames');
-  Reflect.ownKeys = mask(function ownKeys(o) { return drop(origOwnKeys(o)); }, 'ownKeys');
-  Object.keys = mask(function keys(o) { return drop(origKeys(o)); }, 'keys');
-  Object.getOwnPropertyDescriptor = mask(function getOwnPropertyDescriptor(o, k) {
+  // For the page and for the engine's own copies alike.
+  globalThis.Object.getOwnPropertyNames = Object.getOwnPropertyNames = mask(function getOwnPropertyNames(o) { return drop(origGOPN(o)); }, 'getOwnPropertyNames');
+  globalThis.Reflect.ownKeys = Reflect.ownKeys = mask(function ownKeys(o) { return drop(origOwnKeys(o)); }, 'ownKeys');
+  globalThis.Object.keys = Object.keys = mask(function keys(o) { return drop(origKeys(o)); }, 'keys');
+  globalThis.Object.getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor = mask(function getOwnPropertyDescriptor(o, k) {
     return __ptHidden(k) ? undefined : origGOPD(o, k);
   }, 'getOwnPropertyDescriptor');
-  Object.getOwnPropertyDescriptors = mask(function getOwnPropertyDescriptors(o) {
+  globalThis.Object.getOwnPropertyDescriptors = Object.getOwnPropertyDescriptors = mask(function getOwnPropertyDescriptors(o) {
     const d = origGOPDs(o);
     for (const k of origGOPN(d)) { if (__ptHidden(k)) delete d[k]; }
     return d;
@@ -15756,10 +16026,11 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
   // Object.hasOwn too: it saw internal node fields.
   const origHasOwn = Object.hasOwn;
   if (typeof origHasOwn === 'function') {
-    Object.defineProperty(Object, 'hasOwn', {
+    Object.defineProperty(globalThis.Object, 'hasOwn', {
       value: mask(function hasOwn(o, k) { return __ptHidden(k) ? (origHasOwn(o, k), false) : origHasOwn(o, k); }, 'hasOwn'),
       configurable: true, writable: true,
     });
+    Object.hasOwn = globalThis.Object.hasOwn;
   }
   // Raw versions for the loader's last pass (which hides enumerability of
   // internal prototype methods); themselves under a hidden name.

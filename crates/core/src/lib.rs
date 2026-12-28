@@ -604,11 +604,13 @@ fn build_bootstrap(profile: &StealthProfile) -> String {
     // structure" (Chrome gives "{}"). A setter on Object.prototype per such name,
     // collected from the bootstrap sources, makes them non-enumerable.
     let hide = internal_field_setters(pieces.iter().map(|(_, js)| js.as_str()));
-    let mut base = format!("{flags}{hide}{}", mark("start"));
+    // All layers share one scope with their own copies of the builtins they call.
+    let mut base = format!("{flags}{hide}(() => {{\n{}{}", nokk_stealth::own_builtins_script(), mark("start"));
     for (name, js) in pieces {
         base.push_str(&js);
         base.push_str(&mark(name));
     }
+    base.push_str("\n})();\n");
     // `NOKK_DUMP_BOOT=<path>`: the assembled bootstrap, to map profile and heap
     // snapshot line numbers back to sources.
     if let Ok(path) = std::env::var("NOKK_DUMP_BOOT") {
@@ -14745,6 +14747,82 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
             }
             assert_eq!(ctx.evaluate("window.got").await.unwrap(), Value::String("1 ".into()), "{path}");
         }
+    }
+
+    /// Bad WebGL calls raise the error Chrome 151 raises, once per kind and in
+    /// order; a canvas keeps wide-gamut fills in its own precision, and text
+    /// metrics count from the chosen baseline.
+    #[tokio::test]
+    async fn webgl_errors_canvas_colors_and_baselines_as_in_chrome() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", "<!doctype html><body></body>").await.unwrap();
+        let out = ctx
+            .evaluate(
+                r#"(() => {
+                  const out = [];
+                  const g = document.createElement('canvas').getContext('webgl');
+                  const say = (f) => { const r = f(); out.push([r === undefined ? 'u' : r, g.getError(), g.getError()].join()); };
+                  say(() => g.getVertexAttrib(15, 34338));
+                  say(() => g.getVertexAttrib(16, 34338));
+                  say(() => g.getParameter(1));
+                  say(() => g.createShader(1));
+                  say(() => g.drawArrays(4, 0, 3));
+                  say(() => g.bufferData(34962, 4, 35044));
+                  say(() => { g.bindBuffer(34962, g.createBuffer()); g.bufferData(34962, 4, 35044); return g.getBufferParameter(34962, 34660); });
+                  say(() => { g.enable(1); g.viewport(0, 0, -1, 1); g.enable(1); });
+                  const x = new OffscreenCanvas(2, 2).getContext('2d', { colorType: 'float16' });
+                  x.fillStyle = 'color(display-p3 1 0.25 0.5)';
+                  x.fillRect(0, 0, 2, 2);
+                  out.push(Array.from(x.getImageData(0, 0, 1, 1, { pixelFormat: 'rgba-float16' }).data).join());
+                  const c = document.createElement('canvas').getContext('2d');
+                  const at = (b) => { c.textBaseline = b; return c.measureText('a').alphabeticBaseline; };
+                  out.push([Object.is(at('alphabetic'), -0), at('top') < 0, at('bottom') > 0].join());
+                  return JSON.stringify(out);
+                })()"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            Value::String(
+                r#"["false,0,0",",1281,0",",1280,0",",1280,0","u,1282,0","u,1282,0","4,0,0","u,1280,1281","1.0888671875,0.10601806640625,0.497314453125,1","true,true,true"]"#.into()
+            )
+        );
+    }
+
+    /// Replaced builtins of the page do not run when the engine works.
+    #[tokio::test]
+    async fn the_engine_keeps_its_own_math_and_maps() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", "<!doctype html><body><p>a</p></body>").await.unwrap();
+        let out = ctx
+            .evaluate(
+                r#"(() => {
+                  const seen = new Set(), add = Set.prototype.add;
+                  for (const [n, o] of [['Math', Math], ['Map', Map.prototype], ['WeakMap', WeakMap.prototype], ['Set', Set.prototype]]) {
+                    for (const k of Object.getOwnPropertyNames(o)) {
+                      const f = o[k === 'size' ? 'has' : k];
+                      if (typeof f !== 'function' || k === 'constructor' || k === 'size') continue;
+                      o[k] = function (...a) { Reflect.apply(add, seen, [n + '.' + k]); return Reflect.apply(f, this, a); };
+                    }
+                  }
+                  performance.now();
+                  document.body.getBoundingClientRect();
+                  getComputedStyle(document.body).width;
+                  document.createElement('canvas').getContext('2d').measureText('a');
+                  requestAnimationFrame(() => {});
+                  const names = [...seen].join();
+                  const copy = structuredClone(new Map([[1, new Set([2])]]));
+                  return names + '|' + (copy instanceof Map && copy.get(1) instanceof Set);
+                })()"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(out, Value::String("|true".into()));
     }
 
     /// The document of a removed frame has no layout and no view, a shadow

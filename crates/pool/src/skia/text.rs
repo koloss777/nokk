@@ -24,6 +24,20 @@ use skrifa::{FontRef, GlyphId, MetadataProvider};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+/// The font's typographic ascent and descent scaled to fill one em, on Blink's
+/// 1/64 px grid: what `textBaseline` top, middle and bottom go by.
+pub fn em_height(font: &[u8], size: f32) -> (f32, f32) {
+    use skrifa::raw::TableProvider;
+    let typo = skrifa::FontRef::new(font).ok().and_then(|f| {
+        let t = f.os2().ok()?;
+        let (a, d) = (t.s_typo_ascender() as f32, -(t.s_typo_descender() as f32));
+        (a > 0.0 && a + d > 0.0).then_some((a, d))
+    });
+    let (a, d) = typo.unwrap_or((0.8, 0.2));
+    let asc = (a * size / (a + d) * 64.0).round() / 64.0;
+    (asc, size - asc)
+}
+
 /// `FontDescription::EffectiveFontSize`: text size to hundredths.
 pub fn effective_size(css_px: f32) -> f32 {
     (css_px * 100.0).floor() / 100.0
