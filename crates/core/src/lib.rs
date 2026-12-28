@@ -14723,6 +14723,27 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
             let ctx = engine.new_context().await.unwrap();
             ctx.navigate(&format!("http://127.0.0.1:{port}{path}")).await.unwrap();
             assert_eq!(ctx.evaluate(probe).await.unwrap(), Value::String(want.into()), "{path}");
+            // Entry times come off the same clock: 2^-24 below a whole step.
+            let off = r#"window.got = ''; (async () => {
+              await fetch('/x'); await new Promise((r) => setTimeout(r, 20));
+              const per = crossOriginIsolated ? 200 : 10, bad = [];
+              for (const e of performance.getEntries()) for (const k in e) {
+                const v = e[k];
+                if (typeof v !== 'number' || !/Start$|End$|startTime|Time$/.test(k)) continue;
+                const s = Math.round(v * per) / per;
+                if (Math.floor(s * 16777216) / 16777216 !== v) bad.push(e.entryType + '.' + k + '=' + v);
+              }
+              window.got = performance.getEntriesByName(location.origin + '/x').length + ' ' + bad.join();
+            })(); 0"#;
+            ctx.evaluate(off).await.unwrap();
+            for _ in 0..200 {
+                let _ = ctx.run_event_loop().await;
+                if ctx.evaluate("window.got").await.unwrap_or(Value::Null) != Value::String(String::new()) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            assert_eq!(ctx.evaluate("window.got").await.unwrap(), Value::String("1 ".into()), "{path}");
         }
     }
 

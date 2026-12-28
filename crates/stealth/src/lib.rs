@@ -7850,8 +7850,7 @@ const PERFORMANCE_TEMPLATE: &str = r#"(() => {
   // Steps per millisecond: ten, or two hundred in a cross-origin isolated
   // context (0.005 ms, Chrome 151).
   let STEPS = 10;
-  const nowMs = () => {
-    const raw = typeof hr === 'function' ? hr() - HR_BASE : Math.max(0, Date.now() - ORIGIN);
+  const onGrid = (raw) => {
     // Same quantum as Chrome and the same float arithmetic: dividing by 10
     // gives 98.59999996423721, not 98.6, which shows in measurements.
     const coarse = Math.floor(raw * STEPS) / STEPS;
@@ -7859,7 +7858,10 @@ const PERFORMANCE_TEMPLATE: &str = r#"(() => {
     // so its tenths are inexact (2294.1 is 2294.099999964237, while .5 and .0
     // are exact). The min-difference test shows 0.09999996423721313 in the
     // browser vs an even 0.09999999999999432 without this.
-    const v = Math.floor(coarse * 16777216) / 16777216;
+    return Math.floor(coarse * 16777216) / 16777216;
+  };
+  const nowMs = () => {
+    const v = onGrid(typeof hr === 'function' ? hr() - HR_BASE : Math.max(0, Date.now() - ORIGIN));
     if (v > last) last = v;
     return last;
   };
@@ -8126,8 +8128,9 @@ const PERFORMANCE_TEMPLATE: &str = r#"(() => {
     for (const r of list) {
       const Ctor = r.entryType === 'navigation' ? PerformanceNavigationTiming : PerformanceResourceTiming;
       const e = new Ctor();
-      const start = r.entryType === 'navigation' ? (Number(r.start) || 0) : Math.max(0, (Number(r.start) || 0) + shift);
-      const end = start + (Number(r.duration) || 0);
+      // Every time of an entry comes off the same coarse clock as `now()`.
+      const start = onGrid(r.entryType === 'navigation' ? (Number(r.start) || 0) : Math.max(0, (Number(r.start) || 0) + shift));
+      const end = Math.max(start, onGrid(start + (Number(r.duration) || 0)));
       // Fields in the browser's order (`toJSON` follows own names): Turnstile's
       // api.js forwards its entry to the widget whole, and it goes into the
       // first POST body.
@@ -8139,11 +8142,12 @@ const PERFORMANCE_TEMPLATE: &str = r#"(() => {
       // For navigation fetchStart is not at zero, and connect, request and
       // first byte are separate steps: Chrome's widget frame shows
       // 56 -> 58...147 -> 147 -> 204 -> 242.
-      const fs = start + hop + (isNav ? Math.min(net * 0.02, 5) : 0);
+      const fs = Math.max(start, Math.min(end, onGrid(start + hop + (isNav ? Math.min(net * 0.02, 5) : 0))));
       const span = Math.max(0, end - fs);
-      const cEnd = isNav && span > 120 ? fs + span * 0.45 : fs;
-      const rq = isNav ? cEnd + (span > 120 ? 0.3 : 0) : fs;
-      const rs = isNav ? fs + span * 0.78 : fs + net * 0.8;
+      const cEnd = isNav && span > 120 ? onGrid(fs + span * 0.45) : fs;
+      const cStart = cEnd > fs ? onGrid(fs + 1.5) : fs;
+      const rq = isNav && span > 120 ? onGrid(cEnd + 0.3) : cEnd;
+      const rs = Math.max(rq, onGrid(isNav ? fs + span * 0.78 : fs + net * 0.8));
       const put = (o, bag) => {
         const keys = Object.keys(bag);
         for (const k of keys) __pt_write(o, k, bag[k]);
@@ -8165,7 +8169,7 @@ const PERFORMANCE_TEMPLATE: &str = r#"(() => {
       })();
       put(e, {
         name: String(r.name || ''), entryType: r.entryType || 'resource',
-        startTime: start, duration: Number(r.duration) || 0,
+        startTime: start, duration: end - start,
         navigationId: NAV_ID,
         initiatorType: r.initiatorType || 'other', deliveryType: '',
         nextHopProtocol: r.protocol || 'h2', renderBlockingStatus: 'non-blocking',
@@ -8174,7 +8178,7 @@ const PERFORMANCE_TEMPLATE: &str = r#"(() => {
         workerMatchedSourceType: '', workerFinalSourceType: '',
         redirectStart: hop ? start : 0, redirectEnd: hop ? fs : 0,
         fetchStart: fs, domainLookupStart: fs, domainLookupEnd: fs,
-        connectStart: cEnd > fs ? fs + 1.5 : fs, secureConnectionStart: cEnd > fs ? fs + 1.5 : fs, connectEnd: cEnd,
+        connectStart: cStart, secureConnectionStart: cStart, connectEnd: cEnd,
         requestStart: rq, responseStart: rs,
         firstInterimResponseStart: 0, finalResponseHeadersStart: rs, responseEnd: end,
         transferSize: Number(r.size) || 0,
@@ -8235,12 +8239,12 @@ const PERFORMANCE_TEMPLATE: &str = r#"(() => {
       // response, or 1x1) is not painted: Chrome has no paint entries there.
       const painted = (globalThis.innerWidth | 0) > 1 && (globalThis.innerHeight | 0) > 1;
       if (r.entryType === 'navigation' && painted && !entries.some((x) => x.entryType === 'paint')) {
-        const at = Math.round((start + (Number(r.duration) || 0) * 0.92) * 10) / 10;
+        const at = onGrid(start + (Number(r.duration) || 0) * 0.92);
         for (const name of ['first-paint', 'first-contentful-paint']) {
           const p = new PerformancePaintTiming();
           // Chrome: startTime = presentationTime (frame shown), paintTime
           // earlier, when the frame was drawn.
-          const painted_at = Math.round(at * 0.3 * 10) / 10;
+          const painted_at = onGrid(at * 0.3);
           put(p, { name, entryType: 'paint', startTime: at, duration: 0, navigationId: NAV_ID, paintTime: painted_at, presentationTime: at });
           entries.push(p);
           fresh.push(p);
@@ -8354,7 +8358,7 @@ const PERFORMANCE_TEMPLATE: &str = r#"(() => {
         try { const n = fn.name; fname = typeof n === 'string' && !/^bound /.test(n) ? n : ''; } catch (x) {}
       }
       const d3 = Math.round(dur * 1000) / 1000;
-      const sStart = Math.round((start + 0.1) * 10) / 10;
+      const sStart = onGrid(start + 0.1);
       ENTRY_ORDER.set(s, ['name', 'entryType', 'startTime', 'duration', 'navigationId', 'invoker', 'invokerType', 'windowAttribution', 'executionStart', 'forcedStyleAndLayoutDuration', 'pauseDuration', 'sourceURL', 'sourceFunctionName', 'sourceCharPosition']);
       ENTRY_STRICT.add(s);
       putEntry(s, { name: 'script', entryType: 'script', startTime: sStart, duration: Math.max(0, Math.round((dur - 0.1) * 10) / 10),
@@ -8363,7 +8367,7 @@ const PERFORMANCE_TEMPLATE: &str = r#"(() => {
         sourceCharPosition: pos, window: globalThis });
       ENTRY_ORDER.set(e, ['name', 'entryType', 'startTime', 'duration', 'navigationId', 'renderStart', 'styleAndLayoutStart', 'firstUIEventTimestamp', 'blockingDuration', 'scripts']);
       ENTRY_STRICT.add(e);
-      putEntry(e, { name: 'long-animation-frame', entryType: 'long-animation-frame', startTime: Math.round(start * 10) / 10, duration: d3,
+      putEntry(e, { name: 'long-animation-frame', entryType: 'long-animation-frame', startTime: onGrid(start), duration: d3,
         navigationId: NAV_ID, renderStart: 0, styleAndLayoutStart: 0, firstUIEventTimestamp: 0,
         blockingDuration: Math.round((dur - 50) * 10) / 10, scripts: Object.freeze([s]), paintTime: 0, presentationTime: 0 });
       entries.push(e);
