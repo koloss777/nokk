@@ -2771,6 +2771,7 @@
         try { Object.defineProperty(w, k, { value: v, configurable: true }); } catch (e) {}
       }
       try { Object.defineProperty(w, '__ptFrameEl', { value: this, configurable: true }); } catch (e) {}
+      if (globalThis.__ptIsolated && typeof w.__pt_isolate === 'function') w.__pt_isolate();
       // The sandbox inherits the frame's cross-site status: permissions and
       // Notification answer as in the frame.
       try { Object.defineProperty(w, '__pt_crossSite', { value: !!globalThis.__pt_crossSite, configurable: true }); } catch (e) {}
@@ -2953,7 +2954,7 @@
       __frames.set(id, st);
       let abs = String(src);
       try { abs = new URL(abs, (this.ownerDocument || document).baseURI).href; } catch (e) {}
-      __frameOps.push({ op: 'open', id, src: abs, name: __ptGetL(this, 'name') || '', w: box[0] || 300, h: box[1] || 150 });
+      __frameOps.push({ op: 'open', id, src: abs, name: __ptGetL(this, 'name') || '', allow: String(__ptGetL(this, 'allow') || ''), w: box[0] || 300, h: box[1] || 150 });
     }
 
     // A form aimed at this frame (`target` = its name) navigates it, as `src`
@@ -2973,7 +2974,7 @@
       this.__ptHoldLoad();
       st.win = __frameWindow(id, st);
       __frames.set(id, st);
-      __frameOps.push({ op: 'open', id, src: String(url), name: __ptGetL(this, 'name') || '', w: box[0] || 300, h: box[1] || 150, method, body, contentType });
+      __frameOps.push({ op: 'open', id, src: String(url), name: __ptGetL(this, 'name') || '', allow: String(__ptGetL(this, 'allow') || ''), w: box[0] || 300, h: box[1] || 150, method, body, contentType });
     }
 
     // Shadow DOM. A widget that draws itself into a shadow root — Cloudflare's

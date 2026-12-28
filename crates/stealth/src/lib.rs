@@ -7503,11 +7503,14 @@ const PERFORMANCE_TEMPLATE: &str = r#"(() => {
   const hr = globalThis.__pt_hrtime;
   let HR_BASE = typeof hr === 'function' ? hr() : 0;
   let last = 0;
+  // Steps per millisecond: ten, or two hundred in a cross-origin isolated
+  // context (0.005 ms, Chrome 151).
+  let STEPS = 10;
   const nowMs = () => {
     const raw = typeof hr === 'function' ? hr() - HR_BASE : Math.max(0, Date.now() - ORIGIN);
     // Same quantum as Chrome and the same float arithmetic: dividing by 10
     // gives 98.59999996423721, not 98.6, which shows in measurements.
-    const coarse = Math.floor(raw * 10) / 10;
+    const coarse = Math.floor(raw * STEPS) / STEPS;
     // And the browser's grid: Chrome keeps timestamps at 2^-24 ms precision,
     // so its tenths are inexact (2294.1 is 2294.099999964237, while .5 and .0
     // are exact). The min-difference test shows 0.09999996423721313 in the
@@ -7516,6 +7519,29 @@ const PERFORMANCE_TEMPLATE: &str = r#"(() => {
     if (v > last) last = v;
     return last;
   };
+
+  // The engine calls this for a document whose COOP and COEP headers isolate it
+  // (and for its frames and workers that take part), before any page script:
+  // the finer clock, `SharedArrayBuffer`, `crossOriginIsolated`.
+  Object.defineProperty(globalThis, '__pt_isolate', { configurable: true, enumerable: false, value: () => {
+    if (globalThis.__ptIsolated) return;
+    Object.defineProperty(globalThis, '__ptIsolated', { value: true, configurable: true, enumerable: false });
+    STEPS = 200;
+    if (typeof globalThis.SharedArrayBuffer !== 'function') {
+      try {
+        const SAB = new WebAssembly.Memory({ initial: 0, maximum: 1, shared: true }).buffer.constructor;
+        Object.defineProperty(globalThis, 'SharedArrayBuffer', { value: SAB, writable: true, enumerable: false, configurable: true });
+      } catch (e) {}
+    }
+    for (let o = globalThis; o; o = Object.getPrototypeOf(o)) {
+      const d = Object.getOwnPropertyDescriptor(o, 'crossOriginIsolated');
+      if (!d) continue;
+      const g = { get() { return true; } }.get;
+      Object.defineProperty(g, 'name', { value: 'get crossOriginIsolated', configurable: true });
+      Object.defineProperty(o, 'crossOriginIsolated', { get: globalThis.__pt_native ? __pt_native(g) : g, set: undefined, enumerable: d.enumerable, configurable: true });
+      break;
+    }
+  } });
 
   // Plausible, correctly ordered navigation milestones anchored at the origin.
   // `performance.timing` fields are integer epoch milliseconds, as in the browser.

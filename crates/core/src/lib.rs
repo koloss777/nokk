@@ -1969,6 +1969,23 @@ impl BrowserContext {
         if v.trim().is_empty() { None } else { Some(v.to_string()) }
     }
 
+    /// What the document's headers say of cross-origin isolation: whether it
+    /// may take part (`Cross-Origin-Embedder-Policy`) and whether it starts an
+    /// isolated group as a top page (`Cross-Origin-Opener-Policy` as well).
+    fn document_isolation(&self, url: &str) -> (bool, bool) {
+        let secure = url.starts_with("https://")
+            || url::Url::parse(url).is_ok_and(|u| matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")));
+        let Ok(log) = self.requests.lock() else { return (false, false) };
+        let Some(r) = log.iter().rev().find(|r| r.url == url && (r.resource_type == "document" || r.resource_type == "iframe")) else {
+            return (false, false);
+        };
+        let is = |name: &str, want: &[&str]| {
+            r.headers.get(name).is_some_and(|v| want.contains(&v.split(';').next().unwrap_or("").trim()))
+        };
+        let embed = secure && is("cross-origin-embedder-policy", &["require-corp", "credentialless"]);
+        (embed, embed && is("cross-origin-opener-policy", &["same-origin"]))
+    }
+
     /// The referrer policy of the document in `context`, if it set one.
     fn referrer_policy_of(&self, context: usize) -> Option<String> {
         self.doc_policy.lock().ok()?.get(&context).cloned()
@@ -2075,6 +2092,9 @@ impl BrowserContext {
         self.eval_in(index, &install).await?;
         tracing::debug!(target: "nokk::load", ms = t_parse.elapsed().as_millis() as u64, "document installed");
         self.sync_cookie_mirror(index, base_url).await;
+        if index == self.idx() && self.document_isolation(base_url).1 {
+            let _ = self.eval_in(index, "typeof __pt_isolate === 'function' && __pt_isolate()").await;
+        }
         if let Some(csp) = self.document_csp(base_url) {
             let js = format!("try {{ if (typeof __pt_applyCsp === 'function') __pt_applyCsp({}, 'header'); }} catch (e) {{}}", js_str(&csp));
             let _ = self.eval_in(index, &js).await;
@@ -3870,6 +3890,10 @@ impl BrowserContext {
                                       try {{ const d = D(globalThis, k); if (d && d.enumerable && d.configurable) {{ d.enumerable = false; Object.defineProperty(globalThis, k, d); }} }} catch (e) {{}} }} }})();"),
                         )
                         .await;
+                    let isolated = self.eval_in(index, "globalThis.__ptIsolated ? 'yes' : ''").await;
+                    if isolated.is_ok_and(|v| v.as_str() == Some("yes")) {
+                        let _ = self.eval_at(place, child, "typeof __pt_isolate === 'function' && __pt_isolate()").await;
+                    }
                     // Observer hooks right after the scope: the worker has its own realm, so nothing
                     // installed on the page applies here.
                     let winit = self
@@ -4439,6 +4463,19 @@ impl BrowserContext {
                     ),
                 )
                 .await;
+            // An isolated page's frame is isolated when its document may be embedded
+            // there and, across origins, when `allow` delegates it (Turnstile's does).
+            let delegated = !cross
+                || op["allow"].as_str().unwrap_or("").split(';').any(|d| {
+                    let mut words = d.split_whitespace();
+                    words.next() == Some("cross-origin-isolated") && words.next() != Some("'none'")
+                });
+            if delegated && self.document_isolation(&url).0 {
+                let page = self.eval_in(self.idx(), "globalThis.__ptIsolated ? 'yes' : ''").await;
+                if page.is_ok_and(|v| v.as_str() == Some("yes")) {
+                    let _ = self.eval_in(index, "typeof __pt_isolate === 'function' && __pt_isolate()").await;
+                }
+            }
             // The frame's window is the size of its `<iframe>`, not the page: the Turnstile
             // widget lives in 300x65 and reads it.
             let (mut fw, mut fh) = (
@@ -14640,6 +14677,48 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
             .await
             .unwrap();
         assert_eq!(out, Value::String(r#"[475,475,"accent-color","[object StylePropertyMapReadOnly Iterator]","CSSUnitValue 50%","CSSKeywordValue block","CSSStyleValue rgb(0, 0, 0)","CSSTransformValue rotate(45deg)","CSSUnitValue 20px","CSSUnitValue 3px","Failed to execute 'get' on 'StylePropertyMapReadOnly': Invalid propertyName: foo",101,"0,1"]"#.into()));
+    }
+
+    /// COOP `same-origin` with COEP `require-corp` isolates a document, its
+    /// same-origin frame and its workers: `SharedArrayBuffer` and a 0.005 ms
+    /// clock (Chrome 151). Without the headers there is neither.
+    #[tokio::test]
+    async fn coop_and_coep_isolate_the_page() {
+        let _serial = serial().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let plain = String::from_utf8_lossy(&buf[..n]).starts_with("GET /plain");
+                    let extra = if plain { "" } else { "Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\n" };
+                    let _ = stream
+                        .write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\n{extra}Content-Type: text/html\r\nContent-Length: 12\r\n\r\n<p>hello</p>").as_bytes())
+                        .await;
+                });
+            }
+        });
+        let engine = Engine::new(EngineConfig {
+            pool: PoolConfig { workers: 1, max_live_contexts: 4, max_heap_mb: None },
+            use_real_network: true,
+            ..Default::default()
+        })
+        .expect("engine");
+        let probe = r#"(() => {
+          const say = (w) => [w.crossOriginIsolated, typeof w.SharedArrayBuffer].join(' ');
+          let step = 1e9, p = performance.now();
+          for (let i = 0; i < 20000; i++) { const q = performance.now(); if (q > p) { step = Math.min(step, q - p); p = q; } }
+          const f = document.createElement('iframe'); document.body.append(f);
+          return [say(window), say(f.contentWindow), step < 0.05].join(', ');
+        })()"#;
+        for (path, want) in [("/", "true function, true function, true"), ("/plain", "false undefined, false undefined, false")] {
+            let ctx = engine.new_context().await.unwrap();
+            ctx.navigate(&format!("http://127.0.0.1:{port}{path}")).await.unwrap();
+            assert_eq!(ctx.evaluate(probe).await.unwrap(), Value::String(want.into()), "{path}");
+        }
     }
 
     /// Large CSS numbers and date limits print as Chrome 151 prints them.
