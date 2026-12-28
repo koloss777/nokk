@@ -14587,6 +14587,37 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
         assert!(!log.iter().any(|l| l.starts_with("OPTIONS")), "{log:#?}");
     }
 
+    /// Reading styles and collections calls none of the page's `Reflect` or
+    /// `Object` functions, and nodes of a closed shadow tree compare as in
+    /// Chrome 151.
+    #[tokio::test]
+    async fn styles_and_collections_do_not_call_the_page_back() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", "<!doctype html><body></body>").await.unwrap();
+        let out = ctx
+            .evaluate(
+                r#"(() => {
+                  const sr = document.body.attachShadow({ mode: 'closed' });
+                  sr.innerHTML = '<div></div>';
+                  const d = sr.firstChild, order = [document.body.compareDocumentPosition(d), d.compareDocumentPosition(document.body)];
+                  const calls = [];
+                  for (const O of [Reflect, Object]) for (const k of Object.getOwnPropertyNames(O)) {
+                    const f = O[k];
+                    if (typeof f !== 'function') continue;
+                    O[k] = function (...a) { calls.push(k); return f.apply(this, a); };
+                  }
+                  const cs = getComputedStyle(document.body);
+                  JSON.stringify(cs); JSON.stringify(document.body.attributes); JSON.stringify(document.forms); [...cs].length;
+                  return JSON.stringify([order, calls.length]);
+                })()"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(out, Value::String("[[37,35],0]".into()));
+    }
+
     /// Large CSS numbers and date limits print as Chrome 151 prints them.
     #[tokio::test]
     async fn large_css_numbers_and_date_limits() {
@@ -14608,7 +14639,7 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
             )
             .await
             .unwrap();
-        assert_eq!(out, Value::String(r#"["z-index: 2147483647;","Value must be 11/23/2001 or earlier.","Value must be 11:25:49 PM or earlier.",true]"#.into()));
+        assert_eq!(out, Value::String(r#"["z-index: 2147483647;","Value must be 11/23/2001 or earlier.","Value must be 11:25:49 PM or earlier.",true]"#.into()));
     }
 
     /// CORS as Chrome 151 applies it (measured on the same stand): a

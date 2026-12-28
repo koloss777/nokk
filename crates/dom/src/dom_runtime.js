@@ -10,6 +10,15 @@
 // [attr=val], *, plus descendant (space) and child (>) combinators and comma
 // lists.
 (() => {
+  // `Object` and `Reflect` as they were before any page script: a page that
+  // wraps `Reflect.get` or `Object.keys` must not see the engine's own calls.
+  const Reflect = ((R) => { const o = {}; for (const k of R.ownKeys(R)) if (typeof k === 'string') o[k] = R[k]; return o; })(globalThis.Reflect);
+  const Object = ((O) => {
+    const o = function (v) { return O(v); };
+    for (const k of O.getOwnPropertyNames(O)) if (typeof O[k] === 'function') O.defineProperty(o, k, { value: O[k], writable: true, enumerable: true, configurable: true });
+    o.prototype = O.prototype;
+    return o;
+  })(globalThis.Object);
   // String methods taken before any page script. A page may replace them
   // (Klarna replaces `trim`); the engine must not call the page's copies.
   // Other receivers keep their own method, errors included.
@@ -4538,9 +4547,10 @@
     }
     return String(r);
   };
-  // An integer without a unit (`z-index: 2147483647`) prints whole, held to 32 bits.
-  const __cssNumIn = (num, next) => {
-    if (num.length < 7 || !/^[+-]?\d+$/.test(num) || /[A-Za-z%]/.test(next)) return __cssNum1(num);
+  // The value of an <integer> property prints whole, held to 32 bits.
+  const __CSS_INT_PROPS = /^(z-index|order|orphans|widows|column-count|counter-(increment|reset|set)|grid-(row|column|area)(-start|-end)?|-webkit-(line-clamp|box-ordinal-group))$/;
+  const __cssNumIn = (num, next, prop) => {
+    if (num.length < 7 || !__CSS_INT_PROPS.test(prop || '') || !/^[+-]?\d+$/.test(num) || /[A-Za-z%]/.test(next)) return __cssNum1(num);
     return String(Math.max(-2147483648, Math.min(2147483647, Number(num))));
   };
   // Transform as a matrix: `scale(1.000998)` -> [a, b, c, d, e, f].
@@ -4579,12 +4589,14 @@
     }
     return any ? M : null;
   };
-  const __cssNumbers = (v) => __s_replace(v, /("[^"]*"|'[^']*'|url\([^)]*\))|(?<![A-Za-z0-9_#.\-])([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?=[A-Za-z%]*(?![A-Za-z0-9_.#\-]))/g,
-    (m, q, num, at, all) => (q ? q : __cssNumIn(num, all[at + num.length] || '')));
+  // Commas print with one space after them, outside strings and addresses.
+  const __cssCommas = (v) => (__s_indexOf(v, ',') < 0 ? v : __s_replace(v, /"[^"]*"|'[^']*'|url\([^)]*\)|\s*,\s*/g, (m) => (/^\s*,/.test(m) ? ', ' : m)));
+  const __cssNumbers = (v, prop) => __s_replace(v, /("[^"]*"|'[^']*'|url\([^)]*\))|(?<![A-Za-z0-9_#.\-])([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)(?=[A-Za-z%]*(?![A-Za-z0-9_.#\-]))/g,
+    (m, q, num, at, all) => (q ? q : __cssNumIn(num, all[at + num.length] || '', prop)));
   const __cssValue = (prop, value) => {
     const r = __cssValueRaw(prop, value);
     if ((__s_charCodeAt(prop, 0) === 45 && __s_charCodeAt(prop, 1) === 45) || prop === 'unicode-range') return r;
-    try { return __cssNumbers(r); } catch (e) { return r; }
+    try { return __cssNumbers(__cssCommas(r), prop); } catch (e) { return r; }
   };
   const __CSS_COLOR_PROP = /(^|-)(color|fill|stroke|background|border|outline|shadow|column-rule|text-decoration|caret|accent)(-|$)/;
   const __CSS_NAMED_COLORS = new Set(['aliceblue', 'antiquewhite', 'aqua', 'aquamarine', 'azure', 'beige', 'bisque', 'black',
@@ -5201,7 +5213,7 @@
   const __cssStore = (m, k, v) => {
     const raw = __cssValueRaw(k, v);
     let shown = raw;
-    if (!((__s_charCodeAt(k, 0) === 45 && __s_charCodeAt(k, 1) === 45) || k === 'unicode-range')) { try { shown = __cssNumbers(raw); } catch (e) {} }
+    if (!((__s_charCodeAt(k, 0) === 45 && __s_charCodeAt(k, 1) === 45) || k === 'unicode-range')) { try { shown = __cssNumbers(raw, k); } catch (e) {} }
     m.set(k, shown);
     const pm = __cssPrecise(m);
     if (shown !== raw) pm.set(k, raw); else pm.delete(k);
@@ -7522,7 +7534,7 @@
         const up = (n) => { const c = []; for (; n; n = n.__ptParent) c.push(n); return c; };
         const ca = up(this), cb = up(other);
         let i = ca.length - 1, j = cb.length - 1;
-        if (ca[i] !== cb[j]) return 35;                          // DISCONNECTED | IMPLEMENTATION_SPECIFIC | PRECEDING
+        if (ca[i] !== cb[j]) return __disconnected(this, other);
         while (i > 0 && j > 0 && ca[i - 1] === cb[j - 1]) { i--; j--; }
         if (i === 0) return 20;                                  // other inside this: CONTAINED_BY | FOLLOWING
         if (j === 0) return 10;                                  // this inside other: CONTAINS | PRECEDING
@@ -7547,6 +7559,29 @@
     isDefaultNamespace: { value: function isDefaultNamespace(ns) { return ns === 'http://www.w3.org/1999/xhtml'; } },
     lookupNamespaceURI: { value: function lookupNamespaceURI(prefix) { return prefix ? null : 'http://www.w3.org/1999/xhtml'; } },
     lookupPrefix: { value: function lookupPrefix() { return null; } },
+  };
+  // DISCONNECTED | IMPLEMENTATION_SPECIFIC and an order of our own. Chrome's is
+  // by address, in practice by age (measured): shadow roots first, then the
+  // nodes outside shadow trees, then those inside, each in tree order; nodes
+  // of unrelated trees in the order they were first compared.
+  const __treeSeen = new WeakMap();
+  let __treeSeq = 0;
+  const __disconnected = (a, b) => {
+    const shadow = (n) => (n.__ptHost ? 1 : 0);
+    if (shadow(a) !== shadow(b)) return shadow(a) ? 37 : 35;
+    const chain = (n) => { const c = []; for (; n; n = n.__ptParent || n.__ptHost) c.push(n); return c; };
+    const ca = chain(a), cb = chain(b);
+    let i = ca.length - 1, j = cb.length - 1;
+    if (ca[i] !== cb[j]) {
+      for (const root of [ca[i], cb[j]]) if (!__treeSeen.has(root)) __treeSeen.set(root, ++__treeSeq);
+      return __treeSeen.get(ca[i]) < __treeSeen.get(cb[j]) ? 37 : 35;
+    }
+    const da = ca.reduce((n, x) => n + shadow(x), 0), db = cb.reduce((n, x) => n + shadow(x), 0);
+    if (da !== db) return da < db ? 37 : 35;
+    while (i > 0 && j > 0 && ca[i - 1] === cb[j - 1]) { i--; j--; }
+    if (i === 0 || j === 0) return i === 0 ? 37 : 35;
+    const kids = ca[i].__ptKids || [];
+    return __s_indexOf(kids, ca[i - 1]) <= __s_indexOf(kids, cb[j - 1]) ? 37 : 35;
   };
   for (const [name, spec] of Object.entries(__nodeMembers)) {
     if (Object.getOwnPropertyDescriptor(Node.prototype, name)) continue;
@@ -9980,6 +10015,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     try { walk(root, (k) => { if (!found && k.__ptLocal === 'input' && __inputType(k) === 'radio' && __ptGetL(k, 'name') === name && k.checked) found = true; }); } catch (x) {}
     return found;
   };
+  const __MONTHS = __s_split('January February March April May June July August September October November December', ' ');
   const __validity = (e) => {
     const out = { valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false,
       rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: false, valid: true, message: '' };
@@ -10014,10 +10050,16 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
         const full = (x) => (/\d\d:\d\d$/.test(x) && !/:\d\d:\d\d$/.test(x) ? x + ':00' : x);
         const min = __ptGetL(e, 'min') || '', max = __ptGetL(e, 'max') || '';
         const shown = (x) => {
-          let m = /^(\d+)-(\d\d)-(\d\d)$/.exec(x);
-          if (m) return Number(m[2]) + '/' + Number(m[3]) + '/' + Number(m[1]);
-          m = /^(\d\d):(\d\d)(:\d\d)?$/.exec(x);
-          return m ? (Number(m[1]) % 12 || 12) + ':' + m[2] + (m[3] || '') + (Number(m[1]) < 12 ? ' AM' : ' PM') : x;
+          let m = /^(\d+)-(\d\d)-(\d\d)T(.*)$/.exec(x);
+          if (m) return m[2] + '/' + m[3] + '/' + m[1] + ', ' + shown(m[4]);
+          m = /^(\d+)-(\d\d)-(\d\d)$/.exec(x);
+          if (m) return m[2] + '/' + m[3] + '/' + m[1];
+          m = /^(\d+)-(\d\d)$/.exec(x);
+          if (m) return __MONTHS[m[2] - 1] + ' ' + m[1];
+          m = /^(\d+)-W(\d\d)$/.exec(x);
+          if (m) return 'Week ' + m[2] + ', ' + m[1];
+          m = /^(\d\d):(\d\d)(:\d\d)?(\.\d+)?$/.exec(x);
+          return m ? (m[1] % 12 || 12) + ':' + m[2] + (m[3] || '') + (m[4] ? __s_slice(m[4] + '00', 0, 4) : '') + '\u202f' + (m[1] < 12 ? 'AM' : 'PM') : x;
         };
         if (min && full(v) < full(min)) { out.rangeUnderflow = true; out.message = 'Value must be ' + shown(min) + ' or later.'; }
         else if (max && full(v) > full(max)) { out.rangeOverflow = true; out.message = 'Value must be ' + shown(max) + ' or earlier.'; }
@@ -16250,7 +16292,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
     // Numbers print with six significant digits: `138.828125px` -> `138.828px`.
     for (const [k, v] of map) {
       if (typeof v === 'string' && v && !(__s_charCodeAt(k, 0) === 45 && __s_charCodeAt(k, 1) === 45)) {
-        const n = __numbersMemo(v);
+        const n = __CSS_INT_PROPS.test(k) ? __cssNumbers(v, k) : __numbersMemo(v);
         if (n !== v) map.set(k, n);
       }
     }
