@@ -580,6 +580,7 @@ fn build_bootstrap(profile: &StealthProfile) -> String {
         // `NOKK_NO_PROTO_SHAPE=1` skips the shape layer, for bisection.
         ("proto_shape", if std::env::var_os("NOKK_NO_PROTO_SHAPE").is_some() { String::new() } else { nokk_stealth::proto_shape_script() }),
         ("naturalize", nokk_stealth::naturalize_script()),
+        ("media_streams", nokk_stealth::media_streams_script()),
         ("late_originals", nokk_stealth::late_originals_script()),
         ("shape_fixes", nokk_stealth::shape_fixes_script()),
         // Window name order last: enumeration follows creation order, and any layer
@@ -3210,6 +3211,7 @@ impl BrowserContext {
                         "duration": r.duration_ms,
                         "size": r.encoded_len + 300,
                         "decoded": r.body.len(),
+                        "serverTiming": r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("server-timing")).map(|(_, v)| v.clone()),
                         "tao": r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("timing-allow-origin")).map(|(_, v)| v.clone()),
                     "encoding": r.content_encoding,
                         "status": r.status,
@@ -3264,6 +3266,7 @@ impl BrowserContext {
                     "duration": r.duration_ms,
                     "size": r.encoded_len + 300,
                     "decoded": r.body.len(),
+                    "serverTiming": r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("server-timing")).map(|(_, v)| v.clone()),
                     "tao": r.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("timing-allow-origin")).map(|(_, v)| v.clone()),
                     "encoding": r.content_encoding,
                     "redirect": r.redirect_ms,
@@ -4446,11 +4449,13 @@ impl BrowserContext {
             // Third-party status and referrer: in a third-party frame Chrome answers "denied"
             // to permissions, and `document.referrer` under strict-origin-when-cross-origin is
             // just the parent's origin.
-            let referrer = if cross {
-                format!("{}/", origin_of(base))
-            } else {
-                base.split('#').next().unwrap_or(base).to_string()
-            };
+            // The same rule as for the request's `Referer`: under the page's
+            // `same-origin` policy a cross-origin frame reads an empty string.
+            let policy = op["policy"]
+                .as_str()
+                .and_then(nokk_net::referrer_policy_token)
+                .or_else(|| self.referrer_policy_of(self.idx()));
+            let referrer = nokk_net::referrer_for(base, &url, policy.as_deref()).unwrap_or_default();
             let _ = self
                 .eval_in(
                     index,
@@ -14755,6 +14760,70 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
             .await
             .unwrap();
         assert_eq!(out, Value::String(r#"["50,20,true,2,,475,false,true,false","0,0,false,0,IndexSizeError,0,true,false,true",true,0,0]"#.into()));
+    }
+
+    /// `Server-Timing` reaches the page, a frame's `document.referrer` follows
+    /// the page's policy, and a canvas stream has a real track (Chrome 151).
+    #[tokio::test]
+    async fn server_timing_frame_referrer_and_canvas_streams() {
+        let _serial = serial().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let frame = String::from_utf8_lossy(&buf[..n]).starts_with("GET /frame");
+                    let body = if frame {
+                        "<script>parent.postMessage('ref=' + document.referrer, '*')</script>".to_string()
+                    } else {
+                        format!("<script>onmessage = (e) => {{ window.got = e.data; }}</script><iframe src='http://localhost:{port}/frame'></iframe>")
+                    };
+                    let head = "Referrer-Policy: same-origin\r\nServer-Timing: once;dur=12.5, edge;desc=\"a b\"";
+                    let _ = stream
+                        .write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\n{head}\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes())
+                        .await;
+                });
+            }
+        });
+        let engine = Engine::new(EngineConfig {
+            pool: PoolConfig { workers: 1, max_live_contexts: 4, max_heap_mb: None },
+            use_real_network: true,
+            ..Default::default()
+        })
+        .expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.navigate(&format!("http://127.0.0.1:{port}/")).await.unwrap();
+        for _ in 0..200 {
+            let _ = ctx.run_event_loop().await;
+            if ctx.evaluate("window.got || ''").await.unwrap_or(Value::Null) != Value::String(String::new()) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let _ = ctx
+            .evaluate(
+                r#"(async () => {
+                  const t = document.createElement('canvas').captureStream(0).getVideoTracks()[0];
+                  await t.applyConstraints({ width: 100 });
+                  const s = t.getSettings();
+                  let e = '';
+                  try { await t.applyConstraints({ width: { min: 9999 } }); } catch (x) { e = [x.name, x.constraint, x.message].join(); }
+                  window.answer = JSON.stringify([performance.getEntriesByType('navigation')[0].serverTiming, window.got, t.kind, s.width, s.height, s.resizeMode, e]);
+                })()"#,
+            )
+            .await;
+        let mut out = Value::Null;
+        for _ in 0..50 {
+            let _ = ctx.run_event_loop().await;
+            out = ctx.evaluate("window.answer || ''").await.unwrap_or(Value::Null);
+            if out.as_str().is_some_and(|s| !s.is_empty()) {
+                break;
+            }
+        }
+        assert_eq!(out, Value::String(r#"[[{"name":"once","duration":12.5,"description":""},{"name":"edge","duration":0,"description":"a b"}],"ref=","video",100,50,"crop-and-scale","OverconstrainedError,width,Cannot satisfy constraints"]"#.into()));
     }
 
     /// Large CSS numbers and date limits print as Chrome 151 prints them.

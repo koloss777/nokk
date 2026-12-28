@@ -768,7 +768,7 @@ fn origin_of(url: &str) -> Option<String> {
 /// The `Referer` sent under a referrer policy (Referrer Policy spec; Chrome's
 /// default is `strict-origin-when-cross-origin`): the full address has no
 /// fragment, the origin form ends in `/`, a downgrade is https to http.
-fn referrer_for(referer: &str, url: &str, policy: Option<&str>) -> Option<String> {
+pub fn referrer_for(referer: &str, url: &str, policy: Option<&str>) -> Option<String> {
     let full = referer.split('#').next().unwrap_or(referer);
     let from = origin_of(full)?;
     let same = origin_of(url).is_some_and(|o| o.eq_ignore_ascii_case(&from));

@@ -3937,6 +3937,349 @@ pub fn late_originals_script() -> String {
         .to_string()
 }
 
+/// `MediaStream`, its tracks and canvas/media `captureStream`, and members the
+/// interface shells answered `undefined` for. Measured on Chrome 151; runs
+/// once, after every interface is in place.
+pub fn media_streams_script() -> String {
+    r#"(() => {
+  try {
+    const G = globalThis, state = new WeakMap(), nat = (f) => (G.__pt_native ? __pt_native(f) : f);
+    const err = (T, m) => __pt_mkErr(T, m);
+    const dom = (m, n) => __pt_mkErr(G.DOMException || Error, m, n);
+    const protoOf = (n) => G[n] && G[n].prototype;
+    const MS = protoOf('MediaStream'), TR = protoOf('MediaStreamTrack'), CT = protoOf('CanvasCaptureMediaStreamTrack');
+    const own = (o) => { const s = o !== null && typeof o === 'object' ? state.get(o) : undefined; if (!s) throw err(TypeError, 'Illegal invocation'); return s; };
+    const method = (P, name, f, length) => {
+      if (!P) return;
+      const g = { [name](...a) { return f.call(this, a, a.length); } }[name];
+      Object.defineProperty(g, 'length', { value: length | 0, configurable: true });
+      Object.defineProperty(P, name, { value: nat(g), writable: true, enumerable: true, configurable: true });
+    };
+    const accessor = (P, name, get, set) => {
+      if (!P) return;
+      const g = { get() { return get.call(this); } }.get;
+      Object.defineProperty(g, 'name', { value: 'get ' + name, configurable: true });
+      let s;
+      if (set) { s = { set(v) { set.call(this, v); } }.set; Object.defineProperty(s, 'name', { value: 'set ' + name, configurable: true }); nat(s); }
+      Object.defineProperty(P, name, { get: nat(g), set: s, enumerable: true, configurable: true });
+    };
+    const handler = (P, name) => accessor(P, name, function () { return own(this)[name] || null; }, function (v) {
+      const s = own(this), type = name.slice(2), was = s[name];
+      if (was) this.removeEventListener(type, was);
+      s[name] = typeof v === 'function' || (v !== null && typeof v === 'object') ? v : null;
+      if (typeof s[name] === 'function') this.addEventListener(type, s[name]);
+    });
+    const need = (given, n, what, on) => { if (given < n) throw err(TypeError, "Failed to execute '" + what + "' on '" + on + "': " + n + ' argument' + (n === 1 ? '' : 's') + ' required, but only ' + given + ' present.'); };
+
+    if (MS && TR) {
+      const bytes = (n) => { const b = new Uint8Array(n); crypto.getRandomValues(b); return b; };
+      const uuid = () => crypto.randomUUID ? crypto.randomUUID() : Array.from(bytes(16), (x) => x.toString(16).padStart(2, '0')).join('').replace(/^(.{8})(.{4}).(.{3}).(.{3})/, '$1-$2-4$3-a$4-');
+      const label = () => btoa(String.fromCharCode(...bytes(64)));
+      const isTrack = (o) => o !== null && typeof o === 'object' && state.has(o) && state.get(o).kind !== undefined;
+      const makeStream = (tracks) => { const o = Object.create(MS); state.set(o, { id: uuid(), tracks }); return o; };
+      const makeTrack = (canvas, rate, from) => {
+        const o = Object.create(CT || TR);
+        state.set(o, from ? Object.assign({}, from, { id: uuid(), applied: {}, size: null }) : { kind: 'video', id: uuid(), label: label(), enabled: true, ended: false, hint: '', canvas, rate, applied: {}, size: null });
+        return o;
+      };
+      // --- constraints
+      const NUM = { width: 'u', height: 'u', sampleRate: 'u', sampleSize: 'u', channelCount: 'u', aspectRatio: 'd', frameRate: 'd', latency: 'd' };
+      const STR = new Set(['deviceId', 'groupId', 'facingMode', 'resizeMode', 'displaySurface']);
+      const BOOL = new Set(['echoCancellation', 'noiseSuppression', 'autoGainControl', 'suppressLocalAudioPlayback', 'voiceIsolation']);
+      const PHOTO = ['whiteBalanceMode', 'exposureMode', 'focusMode', 'pointsOfInterest', 'exposureCompensation', 'exposureTime', 'colorTemperature', 'iso', 'brightness', 'contrast', 'saturation', 'sharpness', 'focusDistance', 'pan', 'tilt', 'zoom', 'torch'];
+      const OP = protoOf('OverconstrainedError'), broke = new WeakMap();
+      if (OP) {
+        if (G.DOMException && !(OP instanceof DOMException)) Object.setPrototypeOf(OP, DOMException.prototype);
+        accessor(OP, 'constraint', function () { if (!broke.has(this)) throw err(TypeError, 'Illegal invocation'); return broke.get(this); });
+      }
+      const over = (constraint, message) => {
+        const e = dom(message, 'OverconstrainedError');
+        if (OP) { Object.setPrototypeOf(e, OP); broke.set(e, constraint); }
+        return e;
+      };
+      const parseSet = (c, bare) => {
+        const out = {};
+        for (const k of [...Object.keys(NUM), ...STR, ...BOOL].sort()) {
+          const v = c[k];
+          if (v === undefined) continue;
+          const conv = NUM[k] ? (x) => (NUM[k] === 'u' ? Number(x) >>> 0 : Number(x)) : BOOL.has(k) ? (x) => !!x : (x) => {
+            const one = (y) => { const t = String(y); if (t.length > 500) throw over('', 'Cannot parse constraints'); return t; };
+            return Array.isArray(x) ? x.map(one) : one(x);
+          };
+          if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+            const r = {};
+            for (const q of NUM[k] ? ['exact', 'ideal', 'max', 'min'] : ['exact', 'ideal']) if (v[q] !== undefined) r[q] = conv(v[q]);
+            out[k] = r;
+          } else out[k] = { [bare]: conv(v) };
+          if (NUM[k] === 'd') for (const q in out[k]) if (!isFinite(out[k][q])) throw err(TypeError, "Failed to execute 'applyConstraints' on 'MediaStreamTrack': The provided double value is non-finite.");
+        }
+        return out;
+      };
+      const printSet = (set, bare) => {
+        const out = {};
+        for (const k of Object.keys(set)) { const ks = Object.keys(set[k]); out[k] = ks.length === 1 && ks[0] === bare ? set[k][bare] : Object.assign({}, set[k]); }
+        return out;
+      };
+      const native = (s) => [Math.max(1, s.canvas ? s.canvas.width : 640), Math.max(1, s.canvas ? s.canvas.height : 480)];
+      // Which constraint a set breaks, or '' (mandatory parts only).
+      const broken = (s, set) => {
+        const [w, h] = native(s);
+        const range = { width: [1, w], height: [1, h], aspectRatio: [1 / h, w], frameRate: [0, s.rate] };
+        for (const k in range) {
+          const c = set[k], r = range[k];
+          if (!c) continue;
+          if (c.exact !== undefined && (c.exact < r[0] || c.exact > r[1])) return k;
+          if (c.min !== undefined && c.min > r[1]) return k;
+          if (c.max !== undefined && c.max < r[0]) return k;
+        }
+        const text = { deviceId: [s.label], groupId: [''], facingMode: [], resizeMode: ['none', 'crop-and-scale'] };
+        for (const k in text) if (set[k] && set[k].exact !== undefined && ![].concat(set[k].exact).some((x) => text[k].includes(x))) return k;
+        return '';
+      };
+      const pick = (c, full) => {
+        if (!c) return 0;
+        let v = c.exact !== undefined ? c.exact : c.ideal > 0 ? c.ideal : full;
+        if (c.max !== undefined) v = Math.min(v, c.max);
+        if (c.min !== undefined) v = Math.max(v, c.min);
+        return Math.min(v, full);
+      };
+      const fit = (s, sets) => {
+        const [w, h] = native(s), c = Object.assign({}, ...sets.slice().reverse());
+        if (c.resizeMode && c.resizeMode.exact === 'none') return null;
+        let nw = pick(c.width, w), nh = pick(c.height, h);
+        const ar = pick(c.aspectRatio, w) || 0;
+        if (!nw && !nh && !ar) return null;
+        const ratio = ar || w / h;
+        if (nw && !nh) nh = nw / ratio; else if (nh && !nw) nw = nh * ratio;
+        else if (!nw && !nh) { nw = w; nh = w / ratio; if (nh > h) { nh = h; nw = h * ratio; } }
+        nw = Math.max(1, Math.round(Math.min(nw, w))); nh = Math.max(1, Math.round(Math.min(nh, h)));
+        return nw === w && nh === h ? null : [nw, nh];
+      };
+
+      // --- MediaStreamTrack
+      accessor(TR, 'kind', function () { return own(this).kind; });
+      accessor(TR, 'id', function () { return own(this).id; });
+      accessor(TR, 'label', function () { return own(this).label; });
+      accessor(TR, 'enabled', function () { return own(this).enabled; }, function (v) { own(this).enabled = !!v; });
+      accessor(TR, 'muted', function () { return !!own(this).muted; });
+      // The receiving side of a WebRTC transceiver.
+      Object.defineProperty(G, '__pt_remoteTrack', { configurable: true, enumerable: false, value: (kind) => {
+        const o = Object.create(TR);
+        state.set(o, { kind, id: uuid(), label: 'remote ' + kind, enabled: true, ended: false, muted: true, hint: '', canvas: null, rate: 0, applied: {}, size: null });
+        return o;
+      } });
+      handler(TR, 'onmute'); handler(TR, 'onunmute');
+      accessor(TR, 'readyState', function () { return own(this).ended ? 'ended' : 'live'; });
+      handler(TR, 'onended');
+      accessor(TR, 'contentHint', function () { return own(this).hint; }, function (v) { const s = own(this), t = String(v); if (['', 'motion', 'detail', 'text'].includes(t)) s.hint = t; });
+      method(TR, 'applyConstraints', function (a) {
+        let s;
+        try {
+          s = own(this);
+          const c = a[0];
+          if (c !== undefined && c !== null && typeof c !== 'object' && typeof c !== 'function') throw err(TypeError, "Failed to execute 'applyConstraints' on 'MediaStreamTrack': The provided value is not of type 'MediaTrackConstraints'.");
+          const src = c || {}, basic = parseSet(src, 'ideal'), advanced = src.advanced === undefined ? null : Array.from(src.advanced, (x) => parseSet(x || {}, 'exact'));
+          if (s.ended) throw over('', 'The track is not connected to any source');
+          const bad = broken(s, basic);
+          if (bad) throw over(bad, 'Cannot satisfy constraints');
+          if (PHOTO.some((k) => src[k] !== undefined)) throw dom('setPhotoOptions failed', 'UnknownError');
+          s.size = fit(s, [basic, ...(advanced || []).filter((x) => !broken(s, x))]);
+          s.applied = printSet(basic, 'ideal');
+          if (advanced) s.applied.advanced = advanced.map((x) => printSet(x, 'exact'));
+          return Promise.resolve(undefined);
+        } catch (e) { return Promise.reject(e); }
+      }, 0);
+      method(TR, 'clone', function () { const s = own(this); return makeTrack(null, 0, s); }, 0);
+      method(TR, 'getCapabilities', function () {
+        const s = own(this);
+        if (s.ended) return {};
+        const [w, h] = native(s);
+        return { aspectRatio: { max: w, min: 1 / h }, deviceId: s.label, facingMode: [], frameRate: { max: s.rate, min: 0 }, height: { max: h, min: 1 }, resizeMode: ['none', 'crop-and-scale'], width: { max: w, min: 1 } };
+      }, 0);
+      method(TR, 'getConstraints', function () { return JSON.parse(JSON.stringify(own(this).applied)); }, 0);
+      method(TR, 'getSettings', function () {
+        const s = own(this);
+        if (s.ended) return {};
+        const [w, h] = s.size || native(s);
+        return { aspectRatio: w / h, deviceId: s.label, frameRate: s.rate, height: h, resizeMode: s.size ? 'crop-and-scale' : 'none', width: w };
+      }, 0);
+      method(TR, 'stop', function () { own(this).ended = true; }, 0);
+      accessor(CT, 'canvas', function () { return own(this).canvas; });
+      method(CT, 'requestFrame', function () { own(this); }, 0);
+
+      // --- MediaStream
+      const live = (s) => s.tracks.some((t) => !state.get(t).ended);
+      accessor(MS, 'id', function () { return own(this).id; });
+      accessor(MS, 'active', function () { return live(own(this)); });
+      for (const k of ['onaddtrack', 'onremovetrack', 'onactive', 'oninactive']) handler(MS, k);
+      const wantTrack = (what, a, n) => {
+        need(n, 1, what, 'MediaStream');
+        if (!isTrack(a[0])) throw err(TypeError, "Failed to execute '" + what + "' on 'MediaStream': parameter 1 is not of type 'MediaStreamTrack'.");
+        return a[0];
+      };
+      method(MS, 'addTrack', function (a, n) { const s = own(this), t = wantTrack('addTrack', a, n); if (!s.tracks.includes(t)) s.tracks.push(t); }, 1);
+      method(MS, 'clone', function () { return makeStream(own(this).tracks.map((t) => makeTrack(null, 0, state.get(t)))); }, 0);
+      method(MS, 'getAudioTracks', function () { return own(this).tracks.filter((t) => state.get(t).kind === 'audio'); }, 0);
+      method(MS, 'getTrackById', function (a, n) { const s = own(this); need(n, 1, 'getTrackById', 'MediaStream'); return s.tracks.find((t) => state.get(t).id === String(a[0])) || null; }, 1);
+      method(MS, 'getTracks', function () { return own(this).tracks.slice(); }, 0);
+      method(MS, 'getVideoTracks', function () { return own(this).tracks.filter((t) => state.get(t).kind === 'video'); }, 0);
+      method(MS, 'removeTrack', function (a, n) { const s = own(this), t = wantTrack('removeTrack', a, n); s.tracks = s.tracks.filter((x) => x !== t); }, 1);
+      const Stream = ({ MediaStream: function (...a) {
+        if (!new.target) throw err(TypeError, "Failed to construct 'MediaStream': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+        let tracks = [];
+        if (a.length) {
+          const x = a[0], from = x !== null && typeof x === 'object' ? state.get(x) : null;
+          if (from && from.tracks) tracks = from.tracks.slice();
+          else if (x !== null && x !== undefined && typeof x[Symbol.iterator] === 'function' && typeof x === 'object') {
+            tracks = [...x];
+            if (!tracks.every(isTrack)) throw err(TypeError, "Failed to construct 'MediaStream': Failed to convert value to 'MediaStreamTrack'.");
+          } else throw err(TypeError, "Failed to construct 'MediaStream': Overload resolution failed.");
+        }
+        state.set(this, { id: uuid(), tracks: [...new Set(tracks)] });
+      } }).MediaStream;
+      Object.defineProperty(Stream, 'length', { value: 0, configurable: true });
+      Stream.prototype = MS;
+      Object.defineProperty(Stream, 'prototype', { writable: false });
+      if (G.EventTarget) Object.setPrototypeOf(Stream, EventTarget);
+      Object.defineProperty(MS, 'constructor', { value: Stream, writable: true, enumerable: false, configurable: true });
+      nat(Stream);
+      for (const n of ['MediaStream', 'webkitMediaStream']) if (G[n]) Object.defineProperty(G, n, { value: Stream, writable: true, enumerable: false, configurable: true });
+
+      const CP = protoOf('HTMLCanvasElement'), MP = protoOf('HTMLMediaElement');
+      method(CP, 'captureStream', function (a, n) {
+        const tag = this && this.nodeName;
+        if (String(tag).toUpperCase() !== 'CANVAS') throw err(TypeError, 'Illegal invocation');
+        let rate = 60;
+        if (n && a[0] !== undefined) {
+          rate = Number(a[0]);
+          if (!isFinite(rate)) throw err(TypeError, "Failed to execute 'captureStream' on 'HTMLCanvasElement': The provided double value is non-finite.");
+          if (rate < 0) throw dom("Failed to execute 'captureStream' on 'HTMLCanvasElement': Given frame rate is not supported.", 'NotSupportedError');
+        }
+        return makeStream([makeTrack(this, rate)]);
+      }, 0);
+      method(MP, 'captureStream', function () { return makeStream([]); }, 0);
+      const sources = new WeakMap();
+      accessor(MP, 'srcObject', function () { return sources.get(this) || null; }, function (v) {
+        if (v !== null && !(typeof v === 'object' && (state.has(v) || (G.MediaSource && v instanceof MediaSource) || (G.MediaSourceHandle && v instanceof MediaSourceHandle)))) {
+          throw err(TypeError, "Failed to set the 'srcObject' property on 'HTMLMediaElement': Failed to convert value to 'MediaStream'.");
+        }
+        if (v === null) sources.delete(this); else sources.set(this, v);
+      });
+    }
+
+    // --- members with a plain default the shells left undefined
+    const blank = (P, name, value) => {
+      const d = P && Object.getOwnPropertyDescriptor(P, name);
+      if (!d || !d.get) return;
+      const values = new WeakMap();
+      accessor(P, name, function () { return values.has(this) ? values.get(this) : value; }, d.set ? function (v) { values.set(this, v); } : undefined);
+    };
+    const VP = protoOf('HTMLVideoElement'), MP = protoOf('HTMLMediaElement'), IP = protoOf('HTMLInputElement'), EP = protoOf('Element'), TP = protoOf('HTMLTableElement');
+    for (const k of ['onenterpictureinpicture', 'onleavepictureinpicture']) blank(VP, k, null);
+    for (const k of ['onencrypted', 'onwaitingforkey', 'mediaKeys']) blank(MP, k, null);
+    accessor(MP, 'crossOrigin', function () { const v = this.getAttribute('crossorigin'); return v === null ? null : /^use-credentials$/i.test(v) ? 'use-credentials' : 'anonymous'; },
+      function (v) { if (v === null) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', String(v)); });
+    blank(EP, 'ariaActionsElements', null);
+    blank(protoOf('FileList'), 'length', 0);
+    method(EP, 'hasAttributes', function () { return this.attributes.length > 0; }, 0);
+    if (protoOf('Navigator')) method(protoOf('Navigator'), 'javaEnabled', function () { return false; }, 0);
+    if (IP) {
+      const type = (e) => String(e.type || 'text');
+      const indet = new WeakMap(), dirs = new WeakMap();
+      blank(IP, 'popoverTargetElement', null);
+      accessor(IP, 'indeterminate', function () { return !!indet.get(this); }, function (v) { indet.set(this, !!v); });
+      accessor(IP, 'list', function () { const id = this.getAttribute('list'); const l = id && this.getRootNode().getElementById ? this.getRootNode().getElementById(id) : null; return l && l.localName === 'datalist' ? l : null; });
+      accessor(IP, 'selectionDirection', function () { return /^(text|search|url|tel|password)$/.test(type(this)) ? dirs.get(this) || 'forward' : null; }, function (v) { dirs.set(this, /^(forward|backward)$/.test(String(v)) ? String(v) : 'none'); });
+      const fd = Object.getOwnPropertyDescriptor(IP, 'files');
+      const lists = new WeakMap();
+      if (fd) accessor(IP, 'files', function () {
+        const got = fd.get && fd.get.call(this);
+        if (got) return got;
+        if (type(this) !== 'file') return null;
+        if (!lists.has(this)) { const l = Object.create(protoOf('FileList') || Object.prototype); lists.set(this, l); }
+        return lists.get(this);
+      }, function (v) { if (fd.set) fd.set.call(this, v); });
+      const DAY = 864e5;
+      const toNumber = (t, v) => {
+        let m;
+        if (v === '') return NaN;
+        if (t === 'number' || t === 'range') return Number(v);
+        if (t === 'date' && /^\d{4,}-\d\d-\d\d$/.test(v)) return Date.parse(v + 'T00:00Z');
+        if (t === 'datetime-local') return Date.parse(v.replace(' ', 'T') + 'Z');
+        if (t === 'time' && (m = /^(\d\d):(\d\d)(?::(\d\d)(\.\d+)?)?$/.exec(v))) return ((+m[1] * 60 + +m[2]) * 60 + +(m[3] || 0)) * 1000 + Math.round(Number('0' + (m[4] || '')) * 1000);
+        if (t === 'month' && (m = /^(\d{4,})-(\d\d)$/.exec(v))) return (+m[1] - 1970) * 12 + +m[2] - 1;
+        if (t === 'week' && (m = /^(\d{4,})-W(\d\d)$/.exec(v))) { const j4 = Date.UTC(+m[1], 0, 4); return j4 - ((new Date(j4).getUTCDay() + 6) % 7) * DAY + (+m[2] - 1) * 7 * DAY; }
+        return NaN;
+      };
+      const two = (n) => String(n).padStart(2, '0');
+      const fromNumber = (t, n) => {
+        if (!isFinite(n)) return '';
+        if (t === 'number' || t === 'range') return String(n);
+        if (t === 'month') return String(1970 + Math.floor(n / 12)).padStart(4, '0') + '-' + two(((n % 12) + 12) % 12 + 1);
+        const d = new Date(n);
+        if (t === 'date') return d.toISOString().slice(0, 10);
+        if (t === 'time') return d.toISOString().slice(11, d.getUTCMilliseconds() ? 23 : d.getUTCSeconds() ? 19 : 16);
+        if (t === 'datetime-local') return d.toISOString().slice(0, d.getUTCMilliseconds() ? 23 : d.getUTCSeconds() ? 19 : 16);
+        if (t === 'week') { const th = new Date(n + 3 * DAY), y = th.getUTCFullYear(); return y + '-W' + two(Math.floor((th - Date.UTC(y, 0, 1)) / DAY / 7) + 1); }
+        return '';
+      };
+      const DATED = /^(date|time|month|week)$/, NUMERIC = /^(number|range|date|time|month|week|datetime-local)$/;
+      accessor(IP, 'valueAsNumber', function () { return toNumber(type(this), String(this.value)); }, function (v) {
+        if (!NUMERIC.test(type(this))) throw dom("Failed to set the 'valueAsNumber' property on 'HTMLInputElement': This input element does not support Number values.", 'InvalidStateError');
+        this.value = fromNumber(type(this), Number(v));
+      });
+      accessor(IP, 'valueAsDate', function () {
+        const t = type(this);
+        if (!DATED.test(t)) return null;
+        const n = toNumber(t, String(this.value));
+        return n !== n ? null : new Date(t === 'month' ? Date.UTC(1970, n, 1) : n);
+      }, function (v) {
+        const t = type(this);
+        if (!DATED.test(t)) throw dom("Failed to set the 'valueAsDate' property on 'HTMLInputElement': This input element does not support Date values.", 'InvalidStateError');
+        this.value = v === null ? '' : fromNumber(t, t === 'month' ? (v.getUTCFullYear() - 1970) * 12 + v.getUTCMonth() : +v);
+      });
+      const UNIT = { number: 1, range: 1, month: 1, date: DAY, week: 7 * DAY, time: 6e4, 'datetime-local': 6e4 }, SCALE = { date: DAY, week: 7 * DAY, time: 1000, 'datetime-local': 1000 };
+      const step = (name, sign) => method(IP, name, function (a, n) {
+        const t = type(this), count = n ? a[0] | 0 : 1;
+        if (!NUMERIC.test(t)) throw dom("Failed to execute '" + name + "' on 'HTMLInputElement': This form element does not have an allowed value step.", 'InvalidStateError');
+        const at = this.getAttribute('step');
+        if (at !== null && /^any$/i.test(at)) throw dom("Failed to execute '" + name + "' on 'HTMLInputElement': This form element does not have an allowed value step.", 'InvalidStateError');
+        const by = Number(at) > 0 ? Number(at) * (SCALE[t] || 1) : UNIT[t];
+        const lo = toNumber(t, this.getAttribute('min') || ''), hi = toNumber(t, this.getAttribute('max') || ''), base = lo === lo ? lo : 0;
+        let v = toNumber(t, String(this.value)); if (v !== v) v = 0;
+        const k = (v - base) / by, near = Math.round(k), on = Math.abs(k - near) < 1e-9;
+        let next = on ? near + sign * count : sign * count > 0 ? Math.ceil(k) + sign * count - 1 : Math.floor(k) + sign * count + 1;
+        let r = base + next * by;
+        if (lo === lo && r < lo) r = lo;
+        if (hi === hi && r > hi) r = base + Math.floor((hi - base) / by + 1e-9) * by;
+        this.value = fromNumber(t, Math.round(r * 1e9) / 1e9);
+      }, 0);
+      step('stepUp', 1); step('stepDown', -1);
+    }
+    if (TP) {
+      const first = (t, tag) => { for (const k of t.children) if (k.localName === tag) return k; return null; };
+      const create = (name, tag, place) => method(TP, name, function () { const has = first(this, tag); if (has) return has; const e = this.ownerDocument.createElement(tag); place(this, e); return e; }, 0);
+      create('createCaption', 'caption', (t, e) => t.insertBefore(e, t.firstChild));
+      create('createTHead', 'thead', (t, e) => { let at = t.firstChild; while (at && /^(caption|colgroup)$/i.test(at.nodeName)) at = at.nextSibling; t.insertBefore(e, at); });
+      create('createTFoot', 'tfoot', (t, e) => t.appendChild(e));
+      method(TP, 'createTBody', function () { const e = this.ownerDocument.createElement('tbody'); let last = null; for (const k of this.children) if (k.localName === 'tbody') last = k; this.insertBefore(e, last ? last.nextSibling : null); return e; }, 0);
+      for (const [n, tag] of [['deleteCaption', 'caption'], ['deleteTHead', 'thead'], ['deleteTFoot', 'tfoot']]) method(TP, n, function () { const e = first(this, tag); if (e) this.removeChild(e); }, 0);
+      const rowsOf = (t) => { const out = { thead: [], body: [], tfoot: [] }; for (const k of t.children) { if (k.localName === 'tr') out.body.push(k); else if (k.localName === 'tbody' || out[k.localName]) for (const r of k.children) if (r.localName === 'tr') (out[k.localName] || out.body).push(r); } return [...out.thead, ...out.body, ...out.tfoot]; };
+      const range = (what, i, n) => dom("Failed to execute '" + what + "' on 'HTMLTableElement': The index provided (" + i + ') is ' + (i < -1 ? 'less than -1.' : 'greater than the number of rows (' + n + ').'), 'IndexSizeError');
+      method(TP, 'insertRow', function (a, n) {
+        const i = n ? a[0] | 0 : -1, rows = rowsOf(this), tr = this.ownerDocument.createElement('tr');
+        if (i < -1 || i > rows.length) throw range('insertRow', i, rows.length);
+        if (!rows.length) { let b = null; for (const k of this.children) if (k.localName === 'tbody') b = k; if (!b) { b = this.ownerDocument.createElement('tbody'); this.appendChild(b); } b.appendChild(tr); }
+        else if (i === -1 || i === rows.length) rows[rows.length - 1].parentNode.appendChild(tr);
+        else rows[i].parentNode.insertBefore(tr, rows[i]);
+        return tr;
+      }, 0);
+    }
+  } catch (e) {}
+})();"#
+        .to_string()
+}
+
 /// Turns a worker scope built by [`worker_scope_script`] into a shared
 /// worker's (Chrome 151): `SharedWorkerGlobalScope`, no global
 /// `postMessage`/`onmessage`, an `onconnect`, and a port per connection that
@@ -7482,6 +7825,7 @@ const PERFORMANCE_TEMPLATE: &str = r#"(() => {
     __s_indexOf = __sm(String.prototype.indexOf, 'indexOf'),
     __s_toLowerCase = __sm(String.prototype.toLowerCase, 'toLowerCase'),
     __s_trim = __sm(String.prototype.trim, 'trim'),
+    __s_replace = __sm(String.prototype.replace, 'replace'),
     __s_split = __sm(String.prototype.split, 'split');
   // The browser's time origin is not an integer either: it comes from the
   // same clock as `now()` and carries fractions of a millisecond.
@@ -7542,6 +7886,46 @@ const PERFORMANCE_TEMPLATE: &str = r#"(() => {
       break;
     }
   } });
+
+  // `Server-Timing` metrics as the page reads them. A server may check what it
+  // sent: Turnstile's document carries a one-time name there.
+  const METRIC = new WeakMap();
+  let metricReady = false;
+  const metricProto = () => {
+    const P = globalThis.PerformanceServerTiming && PerformanceServerTiming.prototype;
+    if (!P || metricReady) return P || Object.prototype;
+    metricReady = true;
+    const nat = (f) => (globalThis.__pt_native ? __pt_native(f) : f);
+    const own = (o) => { const m = METRIC.get(o); if (!m) throw __pt_mkErr(TypeError, 'Illegal invocation'); return m; };
+    for (const k of ['name', 'duration', 'description']) {
+      const g = { get() { return own(this)[k]; } }.get;
+      Object.defineProperty(g, 'name', { value: 'get ' + k, configurable: true });
+      Object.defineProperty(P, k, { get: nat(g), set: undefined, enumerable: true, configurable: true });
+    }
+    Object.defineProperty(P, 'toJSON', { value: nat({ toJSON() { const m = own(this); return { name: m.name, duration: m.duration, description: m.description }; } }.toJSON), writable: true, enumerable: true, configurable: true });
+    return P;
+  };
+  const serverTimings = (header) => {
+    const out = [];
+    const re = /\s*([!#$%&'*+\-.^_`|~0-9A-Za-z]+)((?:\s*;\s*[!#$%&'*+\-.^_`|~0-9A-Za-z]+(?:\s*=\s*(?:"(?:[^"\\]|\\.)*"|[^\s;,"]*))?)*)\s*(?:,|$)/y;
+    const text = String(header == null ? '' : header);
+    for (let m; re.lastIndex < text.length && (m = re.exec(text));) {
+      const metric = { name: m[1], duration: 0, description: '' };
+      const seen = new Set();
+      const ps = /;\s*([^\s;=,]+)(?:\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s;,"]*)))?/g;
+      for (let p; (p = ps.exec(m[2]));) {
+        const k = __s_toLowerCase(p[1]), v = p[2] !== undefined ? __s_replace(p[2], /\\(.)/g, '$1') : p[3] || '';
+        if (seen.has(k)) continue;
+        seen.add(k);
+        if (k === 'dur') metric.duration = parseFloat(v) || 0;
+        else if (k === 'desc') metric.description = v;
+      }
+      const o = Object.create(metricProto());
+      METRIC.set(o, metric);
+      out.push(o);
+    }
+    return Object.freeze(out);
+  };
 
   // Plausible, correctly ordered navigation milestones anchored at the origin.
   // `performance.timing` fields are integer epoch milliseconds, as in the browser.
@@ -7797,7 +8181,7 @@ const PERFORMANCE_TEMPLATE: &str = r#"(() => {
         encodedBodySize: Math.max(0, (Number(r.size) || 0) - 300),
         decodedBodySize: Number(r.decoded) || Math.max(0, (Number(r.size) || 0) - 300),
         responseStatus: Number(r.status) || 200,
-        serverTiming: [],
+        serverTiming: serverTimings(taoPass ? r.serverTiming : null),
       });
       if (!taoPass) {
         put(e, {
@@ -14135,9 +14519,7 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
   };
   const rtcTransceiver = (kind) => {
     const mk = (n) => { const C = globalThis[n]; return Object.create(C && C.prototype ? C.prototype : Object.prototype); };
-    const t = mk('RTCRtpTransceiver'), rcv = mk('RTCRtpReceiver'), snd = mk('RTCRtpSender'), tr = mk('MediaStreamTrack');
-    __pt_write(tr, 'kind', kind); __pt_write(tr, 'id', rtcUuid()); __pt_write(tr, 'label', 'remote ' + kind); __pt_write(tr, 'enabled', true);
-    __pt_write(tr, 'muted', true); __pt_write(tr, 'readyState', 'live');
+    const t = mk('RTCRtpTransceiver'), rcv = mk('RTCRtpReceiver'), snd = mk('RTCRtpSender'), tr = globalThis.__pt_remoteTrack(kind);
     __pt_write(rcv, 'track', tr); __pt_write(rcv, 'transport', null);
     __pt_write(snd, 'track', null); __pt_write(snd, 'transport', null);
     __pt_write(t, 'mid', null); __pt_write(t, 'direction', 'recvonly'); __pt_write(t, 'currentDirection', null);

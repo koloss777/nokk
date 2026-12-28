@@ -2957,7 +2957,7 @@
       __frames.set(id, st);
       let abs = String(src);
       try { abs = new URL(abs, (this.ownerDocument || document).baseURI).href; } catch (e) {}
-      __frameOps.push({ op: 'open', id, src: abs, name: __ptGetL(this, 'name') || '', allow: String(__ptGetL(this, 'allow') || ''), w: box[0] || 300, h: box[1] || 150 });
+      __frameOps.push({ op: 'open', id, src: abs, name: __ptGetL(this, 'name') || '', allow: String(__ptGetL(this, 'allow') || ''), policy: String(__ptGetL(this, 'referrerpolicy') || ''), w: box[0] || 300, h: box[1] || 150 });
     }
 
     // A form aimed at this frame (`target` = its name) navigates it, as `src`
@@ -2977,7 +2977,7 @@
       this.__ptHoldLoad();
       st.win = __frameWindow(id, st);
       __frames.set(id, st);
-      __frameOps.push({ op: 'open', id, src: String(url), name: __ptGetL(this, 'name') || '', allow: String(__ptGetL(this, 'allow') || ''), w: box[0] || 300, h: box[1] || 150, method, body, contentType });
+      __frameOps.push({ op: 'open', id, src: String(url), name: __ptGetL(this, 'name') || '', allow: String(__ptGetL(this, 'allow') || ''), policy: String(__ptGetL(this, 'referrerpolicy') || ''), w: box[0] || 300, h: box[1] || 150, method, body, contentType });
     }
 
     // Shadow DOM. A widget that draws itself into a shadow root — Cloudflare's
