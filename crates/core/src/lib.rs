@@ -587,7 +587,9 @@ fn build_bootstrap(profile: &StealthProfile) -> String {
             "if (globalThis.__pt_lateNames) Object.defineProperty(globalThis, '__pt_afterRestore', {{ writable: true, configurable: true, value: () => {{\n\
              try {{ delete globalThis.SharedArrayBuffer; }} catch (e) {{}}\n\
              try {{ if (globalThis.__pt_wasmStreaming) __pt_wasmStreaming(); }} catch (e) {{}}\n\
-             try {{ if (globalThis.__pt_lateShape) __pt_lateShape(); }} catch (e) {{}}\n{}\n}} }});\n",
+             try {{ if (globalThis.__pt_lateShape) __pt_lateShape(); }} catch (e) {{}}\n\
+             try {{ {} }} catch (e) {{}}\n{}\n}} }});\n",
+            nokk_stealth::base64_restore_script(),
             nokk_stealth::window_order_script()
         )),
     ];
@@ -10727,6 +10729,31 @@ mod tests {
         let out = probe(&ctx, "__ptJSON.stringify({ w: __w, e: __e })").await;
         assert_eq!(out["w"], serde_json::json!(["doc", "win:true"]), "{out}");
         assert_eq!(out["e"], serde_json::json!(["on:Uncaught Error: boom:true", "lis:Uncaught Error: boom:true"]), "{out}");
+    }
+
+    /// V8 installs `Uint8Array.fromBase64` / `fromHex` after a snapshot restore and
+    /// there they returned `undefined`; Cloudflare's challenge builds a typed array
+    /// from them and threw a TypeError, so no widget ever drew.
+    #[tokio::test]
+    async fn uint8array_from_base64_and_hex_return_arrays() {
+        let _serial = serial().await;
+        let engine = engine(1, 2);
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", "<html><body></body></html>").await.unwrap();
+        let out = probe(&ctx, r#"(() => {
+            const f = Object.getOwnPropertyDescriptor(Uint8Array, 'fromBase64').value;
+            let err = '';
+            try { Uint8Array.fromHex('012'); } catch (e) { err = e.name; }
+            return __ptJSON.stringify({
+              b64: Array.from(Uint8Array.fromBase64('AQID')), url: Array.from(Uint8Array.fromBase64('-_8', { alphabet: 'base64url' })),
+              hex: Array.from(Uint8Array.fromHex('0102')), unbound: Array.from((0, f)('AQID')), exact: Uint8Array.fromBase64('AQID').buffer.byteLength,
+              err, len: f.length, native: /\[native code\]/.test(Function.prototype.toString.call(f)), ctor: 'prototype' in f,
+            });
+        })()"#).await;
+        assert_eq!(out, serde_json::json!({
+            "b64": [1, 2, 3], "url": [251, 255], "hex": [1, 2], "unbound": [1, 2, 3], "exact": 3,
+            "err": "SyntaxError", "len": 1, "native": true, "ctor": false,
+        }), "{out}");
     }
 
     /// CSSOM as in Chrome 151: rules and sheets carry no own properties (a

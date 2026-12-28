@@ -3736,6 +3736,32 @@ const SHAPE_FIXES: &str = r#"(() => {
   } catch (e) {}
 })();"#;
 
+/// V8 installs `Uint8Array.fromBase64` / `fromHex` after a snapshot restore and in
+/// that path they return `undefined` (the prototype methods are fine). Rebuilt on
+/// the methods that work, so the errors keep V8's own wording.
+pub fn base64_restore_script() -> &'static str {
+    BASE64_RESTORE
+}
+
+const BASE64_RESTORE: &str = r#"(() => {
+  const U8 = Uint8Array, nat = globalThis.__pt_native || ((f) => f);
+  let broken = false;
+  try { broken = typeof U8.fromBase64 === 'function' && U8.fromBase64('AQID') === undefined; } catch (e) {}
+  if (!broken) return;
+  const put = (name, f) => Object.defineProperty(U8, name, { value: nat(f) });
+  put('fromBase64', ({ fromBase64(string, options = undefined) {
+    // A target big enough for any input; a non-string reaches the native check.
+    const a = new U8(typeof string === 'string' ? Math.ceil(string.length * 3 / 4) + 3 : 0);
+    const r = a.setFromBase64(string, options);
+    return a.slice(0, r.written);
+  } }).fromBase64);
+  put('fromHex', ({ fromHex(string) {
+    const a = new U8(typeof string === 'string' ? string.length >> 1 : 0);
+    const r = a.setFromHex(string);
+    return a.slice(0, r.written);
+  } }).fromHex);
+})();"#;
+
 pub fn window_order_script() -> String {
     WINDOW_ORDER_TEMPLATE.replace("__WINDOW_ORDER__", &json_table(WINDOW_ORDER))
 }
