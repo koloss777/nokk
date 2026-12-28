@@ -14618,6 +14618,30 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
         assert_eq!(out, Value::String("[[37,35],0]".into()));
     }
 
+    /// `computedStyleMap` holds every computed property as a typed value, and
+    /// plugins keep their fields on the prototype (Chrome 151).
+    #[tokio::test]
+    async fn typed_om_and_plugins_as_in_chrome() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", "<!doctype html><body><div id=a style='width:50%;transform:rotate(45deg);font:italic 700 20px/1.5 Arial'></div></body>").await.unwrap();
+        let out = ctx
+            .evaluate(
+                r#"(() => {
+                  const m = document.getElementById('a').computedStyleMap(), all = [...m];
+                  const say = (k) => { const v = m.get(k); return v.constructor.name + ' ' + v; };
+                  let bad = '';
+                  try { m.get('foo'); } catch (e) { bad = e.message; }
+                  return JSON.stringify([m.size, all.length, all[0][0], String(m.entries()), say('width'), say('display'), say('color'),
+                    say('transform'), say('font-size'), say('border-top-width'), bad, JSON.stringify(navigator.plugins).length, Object.keys(navigator.plugins[0]).join()]);
+                })()"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(out, Value::String(r#"[475,475,"accent-color","[object StylePropertyMapReadOnly Iterator]","CSSUnitValue 50%","CSSKeywordValue block","CSSStyleValue rgb(0, 0, 0)","CSSTransformValue rotate(45deg)","CSSUnitValue 20px","CSSUnitValue 3px","Failed to execute 'get' on 'StylePropertyMapReadOnly': Invalid propertyName: foo",101,"0,1"]"#.into()));
+    }
+
     /// Large CSS numbers and date limits print as Chrome 151 prints them.
     #[tokio::test]
     async fn large_css_numbers_and_date_limits() {

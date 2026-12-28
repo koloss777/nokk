@@ -3894,6 +3894,39 @@ pub fn late_originals_script() -> String {
       }
       keep[N] = table;
     }
+    // Plugins and MIME types keep their fields on the prototype, as in Chrome:
+    // own are the indices and, not enumerable, the names. As own fields
+    // `enabledPlugin` made `JSON.stringify(navigator.plugins)` throw.
+    try {
+      const fields = new WeakMap(), nat = (f) => (globalThis.__pt_native ? __pt_native(f) : f);
+      const settle = (o, keys) => {
+        const kept = {};
+        for (const k of keys) { const d = Object.getOwnPropertyDescriptor(o, k); if (d) { kept[k] = d.value; delete o[k]; } }
+        fields.set(o, kept);
+        for (const k of Object.getOwnPropertyNames(o)) {
+          const d = Object.getOwnPropertyDescriptor(o, k);
+          Object.defineProperty(o, k, { value: d.value, writable: false, enumerable: /^\d+$/.test(k), configurable: true });
+        }
+      };
+      const onProto = (P, keys) => {
+        for (const k of keys) {
+          const g = { get() { const f = fields.get(this); if (!f) throw __pt_mkErr(TypeError, 'Illegal invocation'); return f[k]; } }.get;
+          Object.defineProperty(g, 'name', { value: 'get ' + k, configurable: true });
+          Object.defineProperty(P, k, { get: nat(g), set: undefined, enumerable: true, configurable: true });
+        }
+      };
+      const list = navigator.plugins, mimes = navigator.mimeTypes;
+      const PLUGIN = ['name', 'filename', 'description', 'length'], MIME = ['type', 'suffixes', 'description', 'enabledPlugin'];
+      const all = [], types = new Set();
+      for (let i = 0; i < list.length; i++) { all.push(list[i]); for (let j = 0; j < list[i].length; j++) types.add(list[i][j]); }
+      for (let i = 0; i < mimes.length; i++) types.add(mimes[i]);
+      for (const p of all) settle(p, PLUGIN);
+      for (const m of types) settle(m, MIME);
+      settle(list, ['length']); settle(mimes, ['length']);
+      onProto(Plugin.prototype, PLUGIN); onProto(MimeType.prototype, MIME);
+      onProto(PluginArray.prototype, ['length']); onProto(MimeTypeArray.prototype, ['length']);
+    } catch (e) {}
+    if (typeof __pt_typedOm === 'function') { try { __pt_typedOm(); } finally { delete globalThis.__pt_typedOm; } }
     Object.defineProperty(globalThis, '__pt_orig',
       { value: keep, enumerable: false, configurable: true, writable: true });
     // Old name, for layers captured before the rename.

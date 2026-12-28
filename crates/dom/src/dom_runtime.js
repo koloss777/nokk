@@ -4750,9 +4750,9 @@
     // the same rules as the longhand.
     if (prop === 'font') {
       const spaced = __s_replace(v, /\s*\/\s*/g, ' / ');
-      const at = __s_search(spaced, /(?:^|\s)(?:[\d.]+[a-z%]*|smaller|larger|x?x-(?:small|large)|small|medium|large)(?:\s*\/\s*\S+)?\s+/);
+      const at = __s_search(spaced, /(?:^|\s)(?:[\d.]+[a-z%]+|0|smaller|larger|x?x-(?:small|large)|small|medium|large)(?:\s*\/\s*\S+)?\s+/);
       if (at < 0) return spaced;
-      const m = /(?:^|\s)(?:[\d.]+[a-z%]*|smaller|larger|x?x-(?:small|large)|small|medium|large)(?:\s*\/\s*\S+)?\s+/.exec(spaced);
+      const m = /(?:^|\s)(?:[\d.]+[a-z%]+|0|smaller|larger|x?x-(?:small|large)|small|medium|large)(?:\s*\/\s*\S+)?\s+/.exec(spaced);
       const head = __s_slice(spaced, 0, m.index + m[0].length);
       return head + __cssFamilies(__s_slice(spaced, m.index + m[0].length));
     }
@@ -15848,7 +15848,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
     }
     if (prop === 'font') {
       // `font: italic small-caps bold 14px/1.5 Georgia, serif`
-      const m = /(^|\s)((?:[\d.]+[a-z%]*|smaller|larger|x?x-(?:small|large)|small|medium|large))(?:\s*\/\s*([^\s]+))?\s+(.+)$/i.exec(v);
+      const m = /(^|\s)((?:[\d.]+[a-z%]+|0|smaller|larger|x?x-(?:small|large)|small|medium|large))(?:\s*\/\s*([^\s]+))?\s+(.+)$/i.exec(v);
       if (!m) return [];
       const before = __s_split(__s_toLowerCase(__s_trim(__s_slice(v, 0, m.index))), /\s+/).filter(Boolean);
       for (const w of before) {
@@ -16532,6 +16532,422 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
     __cssReaders.set(px, reader);
     return px;
   };
+
+  // --- CSS Typed OM ----------------------------------------------------------
+  // `element.computedStyleMap()`, `attributeStyleMap` and the values they hold,
+  // measured on Chrome 151. The interfaces exist already as empty shells; this
+  // gives their members bodies. Runs once, after every interface is in place.
+  // Properties Chrome never types: they come as a plain CSSStyleValue.
+  const __TYPED_PLAIN = new Set(__s_split('align-content align-items align-self animation-range-end animation-range-start animation-trigger app-region appearance aspect-ratio background-color background-position background-repeat border-block-end-color border-block-end-style border-block-end-width border-block-start-color border-block-start-style border-block-start-width border-bottom-color border-image-outset border-image-repeat border-image-slice border-image-width border-inline-end-color border-inline-end-style border-inline-end-width border-inline-start-color border-inline-start-style border-inline-start-width border-left-color border-right-color border-top-color box-decoration-break buffered-rendering caret-color color color-scheme column-rule-color column-rule-style column-rule-width contain-intrinsic-height contain-intrinsic-size contain-intrinsic-width content corner-bottom-left-shape corner-bottom-right-shape corner-end-end-shape corner-end-start-shape corner-start-end-shape corner-start-start-shape corner-top-left-shape corner-top-right-shape fill flood-color font-family font-variant hyphenate-character hyphenate-limit-chars image-orientation initial-letter interest-delay-end interest-delay-start justify-content justify-items justify-self lighting-color list-style-type mask-clip mask-composite mask-image mask-mode mask-origin mask-position mask-repeat mask-size offset-rotate outline-color overflow-block overflow-clip-margin overflow-inline overscroll-behavior-block overscroll-behavior-inline position-visibility print-color-adjust rotate row-rule-color row-rule-style row-rule-width ruby-align ruby-overhang ruby-position scale scroll-initial-target scroll-snap-align scroll-timeline-axis scroll-timeline-name scrollbar-color speak stop-color stroke text-box-edge text-decoration text-decoration-color text-emphasis-color text-emphasis-position text-emphasis-style text-fit timeline-scope timeline-trigger-activation-range-end timeline-trigger-activation-range-start timeline-trigger-active-range-end timeline-trigger-active-range-start timeline-trigger-name transform-origin translate view-timeline-axis view-timeline-inset view-timeline-name zoom -webkit-border-horizontal-spacing -webkit-border-image -webkit-border-vertical-spacing -webkit-box-align -webkit-box-decoration-break -webkit-box-direction -webkit-box-flex -webkit-box-ordinal-group -webkit-box-orient -webkit-box-pack -webkit-box-reflect -webkit-font-smoothing -webkit-line-break -webkit-line-clamp -webkit-locale -webkit-mask-box-image -webkit-mask-box-image-outset -webkit-mask-box-image-repeat -webkit-mask-box-image-slice -webkit-mask-box-image-source -webkit-mask-box-image-width -webkit-mask-position-x -webkit-mask-position-y -webkit-rtl-ordering -webkit-ruby-position -webkit-tap-highlight-color -webkit-text-combine -webkit-text-decorations-in-effect -webkit-text-fill-color -webkit-text-orientation -webkit-text-security -webkit-text-stroke-color -webkit-text-stroke-width -webkit-user-drag -webkit-user-modify -webkit-writing-mode', ' '));
+  const __TYPED_LISTS = /^(background-(attachment|blend-mode|clip|origin|size)|transition-(behavior|delay|duration|timing-function)|animation-(composition|delay|direction|duration|fill-mode|iteration-count|name|play-state|timeline|timing-function))$/;
+  const __TYPED_POSITIONS = /^(object-position|perspective-origin)$/;
+  Object.defineProperty(globalThis, '__pt_typedOm', { configurable: true, enumerable: false, value: () => {
+    const G = globalThis, state = new WeakMap(), nat = (f) => (G.__pt_native ? __pt_native(f) : f);
+    const protoOf = (n) => G[n] && G[n].prototype;
+    if (!protoOf('CSSStyleValue') || !protoOf('StylePropertyMapReadOnly')) return;
+    const P = {};
+    for (const n of ['CSSStyleValue', 'CSSKeywordValue', 'CSSUnitValue', 'CSSNumericValue', 'CSSUnparsedValue', 'CSSVariableReferenceValue', 'CSSTransformValue',
+      'CSSTransformComponent', 'CSSTranslate', 'CSSRotate', 'CSSScale', 'CSSSkew', 'CSSSkewX', 'CSSSkewY', 'CSSPerspective', 'CSSMatrixComponent', 'CSSMathValue',
+      'CSSMathSum', 'CSSMathProduct', 'CSSMathMin', 'CSSMathMax', 'CSSMathNegate', 'CSSMathInvert', 'CSSNumericArray', 'CSSPositionValue',
+      'StylePropertyMapReadOnly', 'StylePropertyMap']) P[n] = protoOf(n);
+    const illegal = () => __pt_mkErr(TypeError, 'Illegal invocation');
+    const own = (o) => { const s = o !== null && typeof o === 'object' ? state.get(o) : undefined; if (!s) throw illegal(); return s; };
+    const make = (n, s) => { const o = Object.create(P[n]); state.set(o, s); return o; };
+    const method = (p, name, f, length) => {
+      if (!p) return;
+      Object.defineProperty(f, 'name', { value: typeof name === 'string' ? name : f.name, configurable: true });
+      if (length !== undefined) Object.defineProperty(f, 'length', { value: length, configurable: true });
+      const d = Object.getOwnPropertyDescriptor(p, name);
+      Object.defineProperty(p, name, { value: nat(f), writable: true, enumerable: d ? d.enumerable : typeof name === 'string', configurable: true });
+    };
+    const getter = (p, name, f, set) => {
+      if (!p) return;
+      const g = { get() { return f(own(this), this); } }.get;
+      Object.defineProperty(g, 'name', { value: 'get ' + name, configurable: true });
+      let s;
+      if (set) { s = { set(v) { set(own(this), v); } }.set; Object.defineProperty(s, 'name', { value: 'set ' + name, configurable: true }); nat(s); }
+      Object.defineProperty(p, name, { get: nat(g), set: s, enumerable: true, configurable: true });
+    };
+    // Constructors keep their prototype object.
+    const ctor = (n, length, init) => {
+      const old = G[n];
+      if (!old) return null;
+      const C = ({ [n]: function (...args) {
+        if (!new.target) throw __pt_mkErr(TypeError, "Failed to construct '" + n + "': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+        if (args.length < length) throw __pt_mkErr(TypeError, "Failed to construct '" + n + "': " + length + ' argument' + (length === 1 ? '' : 's') + ' required, but only ' + args.length + ' present.');
+        const s = init(args);
+        state.set(this, s);
+        if (s.items) index(this, s.items);
+      } })[n];
+      Object.defineProperty(C, 'length', { value: length, configurable: true });
+      C.prototype = P[n];
+      Object.defineProperty(C, 'prototype', { writable: false });
+      Object.setPrototypeOf(C, Object.getPrototypeOf(old));
+      Object.defineProperty(P[n], 'constructor', { value: C, writable: true, enumerable: false, configurable: true });
+      Object.defineProperty(G, n, { value: nat(C), writable: true, enumerable: false, configurable: true });
+      return C;
+    };
+    const index = (o, items) => { for (let i = 0; i < items.length; i++) Object.defineProperty(o, i, { value: items[i], writable: true, enumerable: true, configurable: true }); return o; };
+    const makeList = (n, items, more) => index(make(n, Object.assign({ items }, more)), items);
+    const listLike = (n) => {
+      const p = P[n];
+      if (!p) return;
+      getter(p, 'length', (s) => s.items.length);
+      for (const k of ['entries', 'keys', 'values', 'forEach']) Object.defineProperty(p, k, { value: Array.prototype[k], writable: true, enumerable: true, configurable: true });
+      Object.defineProperty(p, Symbol.iterator, { value: Array.prototype.values, writable: true, enumerable: false, configurable: true });
+    };
+    listLike('CSSNumericArray'); listLike('CSSUnparsedValue'); listLike('CSSTransformValue');
+
+    // Numbers and units.
+    const suffix = (u) => (u === 'number' ? '' : u === 'percent' ? '%' : u);
+    const unit = (value, u) => { const o = Object.create(P.CSSUnitValue); state.set(o, { unit: u, value }); return o; };
+    const isNumeric = (o) => { const s = o !== null && typeof o === 'object' && state.get(o); return !!s && (s.unit !== undefined || s.op !== undefined); };
+    const text = (o) => {
+      const s = own(o);
+      if (s.text !== undefined) return s.text;
+      if (s.unit !== undefined) return __cssNum1(String(s.value)) + suffix(s.unit);
+      if (s.op !== undefined) return mathText(s, false);
+      if (s.comp) return s.comp();
+      if (s.x !== undefined) return text(s.x) + ' ' + text(s.y);
+      if (s.items) return s.items.map((x) => (typeof x === 'string' ? x : text(x))).join(s.joint || '');
+      return '';
+    };
+    const inner = (o) => { const s = own(o); return s.op === 'sum' || s.op === 'product' || s.op === 'negate' || s.op === 'invert' ? mathText(s, true) : text(o); };
+    const mathText = (s, nested) => {
+      const wrap = (x) => (nested ? '(' : 'calc(') + x + ')';
+      if (s.op === 'min' || s.op === 'max') return s.op + '(' + s.args.map(inner).join(', ') + ')';
+      if (s.op === 'negate') return wrap('-' + inner(s.args[0]));
+      if (s.op === 'invert') return wrap('1 / ' + inner(s.args[0]));
+      let out = '';
+      for (let i = 0; i < s.args.length; i++) {
+        const x = s.args[i], q = own(x);
+        if (i === 0) out = inner(x);
+        else if (s.op === 'sum') out += q.op === 'negate' ? ' - ' + inner(q.args[0]) : ' + ' + inner(x);
+        else out += q.op === 'invert' ? ' / ' + inner(q.args[0]) : ' * ' + inner(x);
+      }
+      return wrap(out);
+    };
+    const MATH = { sum: 'CSSMathSum', product: 'CSSMathProduct', min: 'CSSMathMin', max: 'CSSMathMax', negate: 'CSSMathNegate', invert: 'CSSMathInvert' };
+    const math = (op, args) => make(MATH[op], { op, args });
+    const numeric = (v) => {
+      if (isNumeric(v)) return v;
+      if (typeof v === 'number') return unit(v, 'number');
+      const r = parseNumeric(__s_trim(String(v)));
+      if (!r) throw __pt_mkErr(G.DOMException, 'Invalid math expression', 'SyntaxError');
+      return r;
+    };
+    const splitTop = (v, sep) => {
+      const out = [];
+      let depth = 0, at = 0, quote = '';
+      for (let i = 0; i < v.length; i++) {
+        const c = v[i];
+        if (quote) { if (c === quote) quote = ''; continue; }
+        if (c === '"' || c === "'") quote = c;
+        else if (c === '(') depth++;
+        else if (c === ')') depth--;
+        else if (depth === 0 && __s_slice(v, i, i + sep.length) === sep) { out.push(__s_slice(v, at, i)); at = i + sep.length; i = at - 1; }
+      }
+      out.push(__s_slice(v, at));
+      return out.map((x) => __s_trim(x));
+    };
+    const parseNumeric = (v) => {
+      let m = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(%|[a-z]+)?$/i.exec(v);
+      if (m) return unit(Number(m[1]), m[2] === undefined ? 'number' : m[2] === '%' ? 'percent' : __s_toLowerCase(m[2]));
+      m = /^(min|max)\((.*)\)$/i.exec(v);
+      if (m) { const a = splitTop(m[2], ',').map(parseNumeric); return a.every(Boolean) ? math(__s_toLowerCase(m[1]), a) : null; }
+      m = /^(?:calc)?\((.*)\)$/i.exec(v);
+      if (!m) return null;
+      const terms = [];
+      for (const [i, plus] of splitTop(m[1], ' + ').entries()) for (const [j, x] of splitTop(plus, ' - ').entries()) {
+        const f = splitTop(x, ' * ');
+        const parts = f.map(parseNumeric);
+        if (!parts.every(Boolean)) return null;
+        const t = parts.length > 1 ? math('product', parts) : parts[0];
+        terms.push(j > 0 ? math('negate', [t]) : t);
+      }
+      return math('sum', terms);
+    };
+    const ABS = { px: 1, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, pt: 96 / 72, pc: 16 };
+    const ANGLE = { deg: 1, grad: 0.9, rad: 180 / Math.PI, turn: 360 }, TIME = { s: 1, ms: 0.001 }, FREQ = { hz: 1, khz: 1000 }, RES = { dppx: 1, x: 1, dpi: 1 / 96, dpcm: 2.54 / 96 };
+    const scaleOf = (u) => { for (const t of [ABS, ANGLE, TIME, FREQ, RES]) if (t[__s_toLowerCase(u)]) return [t, t[__s_toLowerCase(u)]]; return null; };
+    getter(P.CSSUnitValue, 'value', (s) => s.value, (s, v) => { s.value = Number(v); });
+    getter(P.CSSUnitValue, 'unit', (s) => s.unit);
+    const UNITS = new Set(__s_split('percent number px cm mm q in pt pc em rem ex rex ch rch cap rcap ic ric lh rlh vw vh vi vb vmin vmax svw svh svi svb svmin svmax lvw lvh lvi lvb lvmin lvmax dvw dvh dvi dvb dvmin dvmax cqw cqh cqi cqb cqmin cqmax deg grad rad turn s ms hz khz dpi dpcm dppx x fr', ' '));
+    ctor('CSSUnitValue', 2, (a) => {
+      const value = Number(a[0]), u = String(a[1]);
+      if (!isFinite(value)) throw __pt_mkErr(TypeError, "Failed to construct 'CSSUnitValue': The provided double value is non-finite.");
+      if (!UNITS.has(__s_toLowerCase(u))) throw __pt_mkErr(TypeError, "Failed to construct 'CSSUnitValue': Invalid unit: " + u);
+      return { value, unit: __s_toLowerCase(u) };
+    });
+    for (const u of Object.getOwnPropertyNames(CSS)) {
+      const f = CSS[u];
+      if (typeof f !== 'function' || !UNITS.has(__s_toLowerCase(u))) continue;
+      method(CSS, u, { [u](value) {
+        if (arguments.length < 1) throw __pt_mkErr(TypeError, "Failed to execute '" + u + "' on 'CSS': 1 argument required, but only 0 present.");
+        const v = Number(value);
+        if (!isFinite(v)) throw __pt_mkErr(TypeError, "Failed to execute '" + u + "' on 'CSS': The provided double value is non-finite.");
+        return unit(v, __s_toLowerCase(u));
+      } }[u], 1);
+    }
+    const fold = (o, args, op) => {
+      const all = [o, ...args.map(numeric)], s = all.map(own);
+      if (op === 'product') {
+        if (s.every((x) => x.unit !== undefined) && s.filter((x) => x.unit !== 'number').length <= 1) {
+          return unit(s.reduce((n, x) => n * x.value, 1), (s.find((x) => x.unit !== 'number') || s[0]).unit);
+        }
+      } else if (s.every((x) => x.unit !== undefined && x.unit === s[0].unit)) {
+        const v = s.map((x) => x.value);
+        return unit(op === 'sum' ? v.reduce((a, b) => a + b, 0) : Math[op](...v), s[0].unit);
+      }
+      return math(op, all);
+    };
+    const negated = (x) => { const s = own(x); return s.unit !== undefined ? unit(-s.value, s.unit) : s.op === 'negate' ? s.args[0] : math('negate', [x]); };
+    const inverted = (x) => { const s = own(x); return s.unit === 'number' ? unit(1 / s.value, 'number') : s.op === 'invert' ? s.args[0] : math('invert', [x]); };
+    const NP = P.CSSNumericValue;
+    method(NP, 'add', { add(...a) { own(this); return fold(this, a, 'sum'); } }.add, 0);
+    method(NP, 'sub', { sub(...a) { own(this); return fold(this, a.map((x) => negated(numeric(x))), 'sum'); } }.sub, 0);
+    method(NP, 'mul', { mul(...a) { own(this); return fold(this, a, 'product'); } }.mul, 0);
+    method(NP, 'div', { div(...a) { own(this); return fold(this, a.map((x) => inverted(numeric(x))), 'product'); } }.div, 0);
+    method(NP, 'min', { min(...a) { own(this); return fold(this, a, 'min'); } }.min, 0);
+    method(NP, 'max', { max(...a) { own(this); return fold(this, a, 'max'); } }.max, 0);
+    method(NP, 'equals', { equals(...a) { own(this); return a.map(numeric).every((x) => text(x) === text(this)); } }.equals, 0);
+    method(NP, 'to', { to(u) {
+      const s = own(this);
+      if (arguments.length < 1) throw __pt_mkErr(TypeError, "Failed to execute 'to' on 'CSSNumericValue': 1 argument required, but only 0 present.");
+      const want = __s_toLowerCase(String(u)), a = s.unit !== undefined && scaleOf(s.unit), b = scaleOf(want);
+      if (s.unit === want) return unit(s.value, want);
+      if (!a || !b || a[0] !== b[0]) throw __pt_mkErr(TypeError, "Failed to execute 'to' on 'CSSNumericValue': Cannot convert to " + want);
+      return unit(s.value * a[1] / b[1], want);
+    } }.to, 1);
+    method(NP, 'toSum', { toSum() { own(this); return math('sum', [this]); } }.toSum, 0);
+    method(NP, 'type', { type() {
+      const kind = (s) => { if (s.unit === undefined) return kind(own(s.args[0])); if (s.unit === 'number') return null; if (s.unit === 'percent') return 'percent'; const t = scaleOf(s.unit); return !t || t[0] === ABS ? (s.unit === 'fr' ? 'flex' : 'length') : t[0] === ANGLE ? 'angle' : t[0] === TIME ? 'time' : t[0] === FREQ ? 'frequency' : 'resolution'; };
+      const k = kind(own(this));
+      return k ? { [k]: 1 } : {};
+    } }.type, 0);
+    getter(P.CSSMathValue, 'operator', (s) => s.op);
+    for (const n of ['CSSMathSum', 'CSSMathProduct', 'CSSMathMin', 'CSSMathMax']) {
+      getter(P[n], 'values', (s) => s.list || (s.list = makeList('CSSNumericArray', s.args)));
+      const op = Object.keys(MATH).find((k) => MATH[k] === n);
+      ctor(n, 0, (a) => { if (!a.length) throw __pt_mkErr(G.DOMException, "Failed to construct '" + n + "': Arguments can't be empty", 'SyntaxError'); return { op, args: a.map(numeric) }; });
+    }
+    for (const n of ['CSSMathNegate', 'CSSMathInvert']) {
+      getter(P[n], 'value', (s) => s.args[0]);
+      const op = Object.keys(MATH).find((k) => MATH[k] === n);
+      ctor(n, 1, (a) => ({ op, args: [numeric(a[0])] }));
+    }
+
+    // Keywords, plain values, unparsed values, positions.
+    getter(P.CSSKeywordValue, 'value', (s) => s.text, (s, v) => { if (String(v) === '') throw __pt_mkErr(TypeError, "Failed to set the 'value' property on 'CSSKeywordValue': CSSKeywordValue does not support empty strings"); s.text = String(v); });
+    ctor('CSSKeywordValue', 1, (a) => { const v = String(a[0]); if (v === '') throw __pt_mkErr(TypeError, "Failed to construct 'CSSKeywordValue': CSSKeywordValue does not support empty strings"); return { text: v }; });
+    ctor('CSSUnparsedValue', 1, (a) => ({ items: [...a[0]].map((x) => (x !== null && typeof x === 'object' ? x : String(x))) }));
+    ctor('CSSVariableReferenceValue', 1, (a) => ({ variable: String(a[0]), fallback: a[1] || null, comp() { return 'var(' + this.variable + (this.fallback ? ',' + text(this.fallback) : '') + ')'; } }));
+    getter(P.CSSVariableReferenceValue, 'variable', (s) => s.variable, (s, v) => { s.variable = String(v); });
+    getter(P.CSSVariableReferenceValue, 'fallback', (s) => s.fallback);
+    getter(P.CSSPositionValue, 'x', (s) => s.x, (s, v) => { s.x = numeric(v); });
+    getter(P.CSSPositionValue, 'y', (s) => s.y, (s, v) => { s.y = numeric(v); });
+    ctor('CSSPositionValue', 2, (a) => ({ x: numeric(a[0]), y: numeric(a[1]) }));
+    method(P.CSSStyleValue, 'toString', { toString() { return text(this); } }.toString, 0);
+
+    // Transforms.
+    const px0 = () => unit(0, 'px');
+    const COMPS = {
+      CSSTranslate: { min: 2, init: (a) => ({ tx: numeric(a[0]), ty: numeric(a[1]), tz: a[2] === undefined ? px0() : numeric(a[2]), is2D: a[2] === undefined }),
+        fields: { x: 'tx', y: 'ty', z: 'tz' }, print: (s) => (s.is2D ? 'translate(' + text(s.tx) + ', ' + text(s.ty) + ')' : 'translate3d(' + text(s.tx) + ', ' + text(s.ty) + ', ' + text(s.tz) + ')') },
+      CSSScale: { min: 2, init: (a) => ({ sx: numeric(a[0]), sy: numeric(a[1]), sz: a[2] === undefined ? unit(1, 'number') : numeric(a[2]), is2D: a[2] === undefined }),
+        fields: { x: 'sx', y: 'sy', z: 'sz' }, print: (s) => (s.is2D ? 'scale(' + text(s.sx) + ', ' + text(s.sy) + ')' : 'scale3d(' + text(s.sx) + ', ' + text(s.sy) + ', ' + text(s.sz) + ')') },
+      CSSRotate: { min: 1, init: (a) => (a.length < 4 ? { rx: unit(0, 'number'), ry: unit(0, 'number'), rz: unit(1, 'number'), angle: numeric(a[0]), is2D: true }
+        : { rx: numeric(a[0]), ry: numeric(a[1]), rz: numeric(a[2]), angle: numeric(a[3]), is2D: false }),
+        fields: { angle: 'angle', x: 'rx', y: 'ry', z: 'rz' }, print: (s) => (s.is2D ? 'rotate(' + text(s.angle) + ')' : 'rotate3d(' + [s.rx, s.ry, s.rz, s.angle].map(text).join(', ') + ')') },
+      CSSSkew: { min: 2, init: (a) => ({ ax: numeric(a[0]), ay: numeric(a[1]), is2D: true }), fields: { ax: 'ax', ay: 'ay' },
+        print: (s) => 'skew(' + text(s.ax) + (own(s.ay).value === 0 ? '' : ', ' + text(s.ay)) + ')' },
+      CSSSkewX: { min: 1, init: (a) => ({ ax: numeric(a[0]), is2D: true }), fields: { ax: 'ax' }, print: (s) => 'skewX(' + text(s.ax) + ')' },
+      CSSSkewY: { min: 1, init: (a) => ({ ay: numeric(a[0]), is2D: true }), fields: { ay: 'ay' }, print: (s) => 'skewY(' + text(s.ay) + ')' },
+      CSSPerspective: { min: 1, init: (a) => ({ depth: numeric(a[0]), is2D: false }), fields: { length: 'depth' }, print: (s) => 'perspective(' + text(s.depth) + ')' },
+      CSSMatrixComponent: { min: 1, init: (a) => ({ matrix: a[0], is2D: !!a[0].is2D }), fields: { matrix: 'matrix' }, print: (s) => String(s.matrix) },
+    };
+    for (const [n, c] of Object.entries(COMPS)) {
+      if (!P[n]) continue;
+      c.build = (a) => { const s = c.init(a); s.comp = () => c.print(s); return s; };
+      for (const [k, f] of Object.entries(c.fields)) getter(P[n], k, (s) => s[f], (s, v) => { s[f] = f === 'matrix' ? v : numeric(v); });
+      ctor(n, c.min, c.build);
+    }
+    getter(P.CSSTransformComponent, 'is2D', (s) => s.is2D, (s, v) => { s.is2D = !!v; });
+    method(P.CSSTransformComponent, 'toString', { toString() { return text(this); } }.toString, 0);
+    method(P.CSSTransformComponent, 'toMatrix', { toMatrix() { return new DOMMatrix(text(this)); } }.toMatrix, 0);
+    getter(P.CSSTransformValue, 'is2D', (s) => s.items.every((x) => own(x).is2D));
+    method(P.CSSTransformValue, 'toMatrix', { toMatrix() { own(this); return new DOMMatrix(text(this)); } }.toMatrix, 0);
+    ctor('CSSTransformValue', 1, (a) => { const items = [...a[0]]; if (!items.length) throw __pt_mkErr(TypeError, "Failed to construct 'CSSTransformValue': CSSTransformValue must have at least one component"); return { items, joint: ' ' }; });
+    const parseTransform = (v) => {
+      const items = [], re = /([a-z0-9]+)\(((?:[^()]|\([^()]*\))*)\)\s*/gi;
+      let m, end = 0;
+      while ((m = re.exec(v))) {
+        if (m.index !== end) return null;
+        end = re.lastIndex;
+        const f = __s_toLowerCase(m[1]);
+        const a = splitTop(m[2], ',');
+        if (f === 'matrix' || f === 'matrix3d') {
+          items.push(make('CSSMatrixComponent', COMPS.CSSMatrixComponent.build([new DOMMatrix(f + '(' + a.join(', ') + ')')])));
+          continue;
+        }
+        const n = a.map(parseNumeric);
+        if (!n.every(Boolean)) return null;
+        const one = () => unit(1, 'number'), nil = () => unit(0, 'number');
+        const build = (c, args) => make(c, COMPS[c].build(args));
+        const r = f === 'translate' ? build('CSSTranslate', [n[0], n[1] || px0()]) : f === 'translatex' ? build('CSSTranslate', [n[0], px0()])
+          : f === 'translatey' ? build('CSSTranslate', [px0(), n[0]]) : f === 'translatez' ? build('CSSTranslate', [px0(), px0(), n[0]]) : f === 'translate3d' ? build('CSSTranslate', n)
+          : f === 'scale' ? build('CSSScale', [n[0], n[1] || n[0]]) : f === 'scalex' ? build('CSSScale', [n[0], one()]) : f === 'scaley' ? build('CSSScale', [one(), n[0]])
+          : f === 'scalez' ? build('CSSScale', [one(), one(), n[0]]) : f === 'scale3d' ? build('CSSScale', n)
+          : f === 'rotate' ? build('CSSRotate', [n[0]]) : f === 'rotatex' ? build('CSSRotate', [one(), nil(), nil(), n[0]]) : f === 'rotatey' ? build('CSSRotate', [nil(), one(), nil(), n[0]])
+          : f === 'rotatez' ? build('CSSRotate', [nil(), nil(), one(), n[0]]) : f === 'rotate3d' ? build('CSSRotate', n)
+          : f === 'skew' ? build('CSSSkew', [n[0], n[1] || unit(0, 'deg')]) : f === 'skewx' ? build('CSSSkewX', n) : f === 'skewy' ? build('CSSSkewY', n)
+          : f === 'perspective' ? build('CSSPerspective', n) : null;
+        if (!r) return null;
+        items.push(r);
+      }
+      return items.length && end === v.length ? makeList('CSSTransformValue', items, { joint: ' ' }) : null;
+    };
+    const unparsed = (v) => {
+      const items = [], re = /var\(\s*(--[^\s,)]+)\s*(?:,((?:[^()]|\([^()]*\))*))?\)/g;
+      let m, at = 0;
+      while ((m = re.exec(v))) {
+        if (m.index > at) items.push(__s_slice(v, at, m.index));
+        const fallback = m[2] === undefined ? null : unparsed(m[2]);
+        const s = { variable: m[1], fallback, comp() { return 'var(' + this.variable + (this.fallback ? ',' + text(this.fallback) : '') + ')'; } };
+        items.push(make('CSSVariableReferenceValue', s));
+        at = re.lastIndex;
+      }
+      if (at < v.length) items.push(__s_slice(v, at));
+      return makeList('CSSUnparsedValue', items);
+    };
+
+    // The typed values of one property.
+    const typed1 = (v) => {
+      if (/^-?[a-z][a-z0-9-]*$/i.test(v)) return make('CSSKeywordValue', { text: v });
+      return parseNumeric(v) || make('CSSStyleValue', { text: v });
+    };
+    const typed = (prop, v) => {
+      if (__s_slice(prop, 0, 2) === '--' || __s_indexOf(v, 'var(') >= 0) return [unparsed(v)];
+      if (__TYPED_PLAIN.has(prop) || (CSS_LONGHANDS[prop] && !__TYPED_LISTS.test(prop))) return [make('CSSStyleValue', { text: v })];
+      if (prop === 'transform' && __s_indexOf(v, '(') > 0) return [parseTransform(v) || make('CSSStyleValue', { text: v })];
+      if (__TYPED_POSITIONS.test(prop)) { const xy = splitTop(v, ' ').map(parseNumeric); if (xy.length === 2 && xy.every(Boolean)) return [make('CSSPositionValue', { x: xy[0], y: xy[1] })]; }
+      if (__TYPED_LISTS.test(prop)) return splitTop(v, ',').map(typed1);
+      return [typed1(v)];
+    };
+
+    // The maps.
+    const names = new Set(CS_ORDER);
+    const known = (what, on, raw) => {
+      const name = String(raw);
+      if (__s_slice(name, 0, 2) === '--') return name;
+      const k = __s_toLowerCase(name);
+      if (names.has(k) || CSS_LONGHANDS[k]) return k;
+      throw __pt_mkErr(TypeError, "Failed to execute '" + what + "' on '" + on + "': Invalid propertyName: " + name);
+    };
+    const computedSource = (el) => ({
+      keys() {
+        const st = __computedNow(el);
+        if (!st.cs) return [];
+        return CS_ORDER.concat(Object.keys(st.cs.__ptVars || {}));
+      },
+      get(k) {
+        const st = __computedNow(el);
+        if (!st.cs) return undefined;
+        if (__s_slice(k, 0, 2) === '--') { const v = __computedValue(el, k); return v === undefined ? undefined : __s_replace(__s_trim(v), /\s+/g, ' '); }
+        // The computed value, not the used one: `width: auto` stays `auto`,
+        // percentages stay, a border without a style keeps its medium width.
+        const from = k === 'inline-size' ? 'width' : k === 'block-size' ? 'height' : k;
+        const raw = __cssPreciseGet(st.cs, from);
+        if (typeof raw === 'string' && raw && (k === 'transform' ? raw !== 'none' : /^(width|height)$/.test(from) && /%/.test(raw) && __s_indexOf(raw, 'var(') < 0)) return raw;
+        const v = st.style.map.get(k);
+        if (raw === undefined && (v === '0s' || v === '0px')) {
+          if (k === 'animation-duration' || /^min-(width|height|inline-size|block-size)$/.test(k)) return 'auto';
+        }
+        if (v === '0px' && /^border-.*-width$/.test(k) && st.style.map.get(__s_replace(k, /width$/, 'style')) === 'none') return '3px';
+        return v !== undefined ? v : __computedValue(el, k);
+      },
+    });
+    const styleSource = (el) => {
+      const D = G.CSSStyleDeclaration.prototype;
+      return {
+        el,
+        keys() { const s = el.style, out = []; for (let i = 0; i < s.length; i++) out.push(s[i]); return out; },
+        get(k) { const s = el.style; return s.getPropertyValue(k) || undefined; },
+        set(k, v) { D.setProperty.call(el.style, k, v); },
+        remove(k) { D.removeProperty.call(el.style, k); },
+      };
+    };
+    const need = (s, args, n, what, on) => { if (args.length < n) throw __pt_mkErr(TypeError, "Failed to execute '" + what + "' on '" + on + "': " + n + ' argument' + (n === 1 ? '' : 's') + ' required, but only ' + args.length + ' present.'); };
+    const M = P.StylePropertyMapReadOnly, RO = 'StylePropertyMapReadOnly';
+    getter(M, 'size', (s) => s.map.keys().length);
+    method(M, 'get', { get(p) { const s = own(this).map; need(s, arguments, 1, 'get', RO); const k = known('get', RO, p), v = s.get(k); return v === undefined ? undefined : typed(k, v)[0]; } }.get, 1);
+    method(M, 'getAll', { getAll(p) { const s = own(this).map; need(s, arguments, 1, 'getAll', RO); const k = known('getAll', RO, p), v = s.get(k); return v === undefined ? [] : typed(k, v); } }.getAll, 1);
+    method(M, 'has', { has(p) { const s = own(this).map; need(s, arguments, 1, 'has', RO); return s.get(known('has', RO, p)) !== undefined; } }.has, 1);
+    const IT = Object.create(Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())));
+    method(IT, 'next', { next() {
+      const s = own(this);
+      if (!s.iter) throw illegal();
+      if (s.at >= s.iter.length) return { done: true, value: undefined };
+      const k = s.iter[s.at++], v = s.map.get(k);
+      const all = () => (v === undefined ? [] : typed(k, v));
+      return { done: false, value: s.kind === 'k' ? k : s.kind === 'v' ? all() : [k, all()] };
+    } }.next, 0);
+    Object.defineProperty(IT, 'next', { enumerable: true });
+    Object.defineProperty(IT, Symbol.toStringTag, { value: 'StylePropertyMapReadOnly Iterator', writable: false, enumerable: false, configurable: true });
+    const iterate = (m, kind) => { const map = own(m).map, o = Object.create(IT); state.set(o, { iter: map.keys(), at: 0, map, kind }); return o; };
+    method(M, 'entries', { entries() { return iterate(this, 'e'); } }.entries, 0);
+    method(M, 'forEach', { forEach(cb, self) {
+      const s = own(this).map;
+      need(s, arguments, 1, 'forEach', RO);
+      if (typeof cb !== 'function') throw __pt_mkErr(TypeError, "Failed to execute 'forEach' on '" + RO + "': parameter 1 is not of type 'Function'.");
+      for (const k of s.keys()) cb.call(self, typed(k, s.get(k)), k, this);
+    } }.forEach, 1);
+    method(M, 'keys', { keys() { return iterate(this, 'k'); } }.keys, 0);
+    method(M, 'values', { values() { return iterate(this, 'v'); } }.values, 0);
+    Object.defineProperty(M, Symbol.iterator, { value: M.entries, writable: true, enumerable: false, configurable: true });
+    const W = P.StylePropertyMap, RW = 'StylePropertyMap';
+    if (W) {
+      const print = (vs) => vs.map((x) => (state.has(x) ? text(x) : String(x))).join(', ');
+      method(W, 'append', { append(p, ...vs) { const s = own(this).map; need(s, arguments, 1, 'append', RW); const k = known('append', RW, p), was = s.get(k); s.set(k, (was ? was + ', ' : '') + print(vs)); } }.append, 1);
+      method(W, 'clear', { clear() { const s = own(this).map; for (const k of s.keys()) s.remove(k); } }.clear, 0);
+      method(W, 'delete', { delete(p) { const s = own(this).map; need(s, arguments, 1, 'delete', RW); s.remove(known('delete', RW, p)); } }.delete, 1);
+      method(W, 'set', { set(p, ...vs) {
+        const s = own(this).map; need(s, arguments, 1, 'set', RW);
+        const k = known('set', RW, p), v = print(vs), was = s.get(k);
+        s.remove(k); s.set(k, v);
+        if (s.get(k) === undefined) { if (was !== undefined) s.set(k, was); throw __pt_mkErr(TypeError, "Failed to execute 'set' on 'StylePropertyMap': Invalid type for property"); }
+      } }.set, 1);
+    }
+    const computedMaps = new WeakMap(), inlineMaps = new WeakMap();
+    method(Element.prototype, 'computedStyleMap', { computedStyleMap() {
+      if (this === null || typeof this !== 'object' || this.__ptType !== ELEMENT_NODE) throw illegal();
+      let m = computedMaps.get(this);
+      if (!m) { m = make(RO, { map: computedSource(this) }); computedMaps.set(this, m); }
+      return m;
+    } }.computedStyleMap, 0);
+    for (const n of ['HTMLElement', 'SVGElement', 'MathMLElement']) {
+      const p = protoOf(n), d = p && Object.getOwnPropertyDescriptor(p, 'attributeStyleMap');
+      if (!d || !W) continue;
+      const g = { get() {
+        if (this === null || typeof this !== 'object' || this.__ptType !== ELEMENT_NODE) throw illegal();
+        let m = inlineMaps.get(this);
+        if (!m) { m = make(RW, { map: styleSource(this) }); inlineMaps.set(this, m); }
+        return m;
+      } }.get;
+      Object.defineProperty(g, 'name', { value: 'get attributeStyleMap', configurable: true });
+      Object.defineProperty(p, 'attributeStyleMap', { get: nat(g), set: undefined, enumerable: true, configurable: true });
+    }
+    const parseStatic = (all) => (prop, css) => {
+      const k = known(all ? 'parseAll' : 'parse', 'CSSStyleValue', prop), v = __s_trim(String(css));
+      const r = v === '' ? [] : typed(k, v);
+      if (!r.length) throw __pt_mkErr(TypeError, "Failed to execute '" + (all ? 'parseAll' : 'parse') + "' on 'CSSStyleValue': The value provided ('" + v + "') could not be parsed as a '" + k + "'.");
+      return all ? r : r[0];
+    };
+    const p1 = parseStatic(false), pAll = parseStatic(true);
+    method(G.CSSStyleValue, 'parse', { parse(property, cssText) { need(0, arguments, 2, 'parse', 'CSSStyleValue'); return p1(property, cssText); } }.parse, 2);
+    method(G.CSSStyleValue, 'parseAll', { parseAll(property, cssText) { need(0, arguments, 2, 'parseAll', 'CSSStyleValue'); return pAll(property, cssText); } }.parseAll, 2);
+    method(G.CSSNumericValue, 'parse', { parse(cssText) { need(0, arguments, 1, 'parse', 'CSSNumericValue'); return numeric(String(cssText)); } }.parse, 1);
+  } });
 
   // Computed shorthands: Chrome returns the assembled value; pages that
   // enumerate the whole style read them. Built from longhands by CSS
