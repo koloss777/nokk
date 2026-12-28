@@ -14721,6 +14721,42 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
         }
     }
 
+    /// The document of a removed frame has no layout and no view, a shadow
+    /// host's unslotted child has no box, and SVG text answers per character
+    /// (Chrome 151).
+    #[tokio::test]
+    async fn what_is_not_rendered_measures_nothing() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", "<!doctype html><body></body>").await.unwrap();
+        let out = ctx
+            .evaluate(
+                r#"(() => {
+                  const f = document.createElement('iframe');
+                  document.body.append(f);
+                  const W = f.contentWindow, D = f.contentDocument;
+                  D.body.innerHTML = '<div id=a style="width:50px;height:20px"></div><svg><text id=t>ab</text></svg>';
+                  const a = D.getElementById('a'), t = D.getElementById('t');
+                  const say = () => { let e = ''; try { t.getExtentOfChar(0); } catch (x) { e = x.name; }
+                    return [a.getBoundingClientRect().width, a.offsetHeight, t.getComputedTextLength() > 0, t.getNumberOfChars(), e,
+                      W.getComputedStyle(a).length, D.defaultView === null, a.checkVisibility(), W.parent === null].join(); };
+                  const live = say();
+                  f.remove();
+                  const dead = say();
+                  const h = document.createElement('div');
+                  h.innerHTML = '<input>';
+                  document.body.append(h);
+                  const w = h.firstChild.offsetWidth > 0;
+                  h.attachShadow({ mode: 'closed' });
+                  return JSON.stringify([live, dead, w, h.firstChild.offsetWidth, h.firstChild.getClientRects().length]);
+                })()"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(out, Value::String(r#"["50,20,true,2,,475,false,true,false","0,0,false,0,IndexSizeError,0,true,false,true",true,0,0]"#.into()));
+    }
+
     /// Large CSS numbers and date limits print as Chrome 151 prints them.
     #[tokio::test]
     async fn large_css_numbers_and_date_limits() {

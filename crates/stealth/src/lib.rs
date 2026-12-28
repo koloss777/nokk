@@ -11921,6 +11921,7 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
       },
       isPointInPath() { return false; },
       measureText(t) {
+        if (globalThis.__ptDetached) t = '';
         const size = fontSize(this.font);
         // Metrics are measured by the engine from the real font file: font
         // enumeration by measuring text is the most common fingerprinting

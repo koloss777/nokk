@@ -10,9 +10,10 @@
 // [attr=val], *, plus descendant (space) and child (>) combinators and comma
 // lists.
 (() => {
-  // `Object` and `Reflect` as they were before any page script: a page that
+  // `Object`, `Reflect` and `Math` as they were before any page script: a page that
   // wraps `Reflect.get` or `Object.keys` must not see the engine's own calls.
   const Reflect = ((R) => { const o = {}; for (const k of R.ownKeys(R)) if (typeof k === 'string') o[k] = R[k]; return o; })(globalThis.Reflect);
+  const Math = ((M) => { const o = {}; for (const k of Reflect.ownKeys(M)) if (typeof k === 'string') o[k] = M[k]; return o; })(globalThis.Math);
   const Object = ((O) => {
     const o = function (v) { return O(v); };
     for (const k of O.getOwnPropertyNames(O)) if (typeof O[k] === 'function') O.defineProperty(o, k, { value: O[k], writable: true, enumerable: true, configurable: true });
@@ -1802,6 +1803,7 @@
     moveBefore(node, child) { __moveBefore(this, arguments, 'DocumentFragment'); }
   }
 
+  let __anyShadow = false;
   const __treeRoot = (n) => { while (n.__ptParent) n = n.__ptParent; return n; };
   // DOM's retargeting: what `scope` (a document or a shadow root) may see of
   // `el`; an element inside a shadow tree it is not in shows as the host.
@@ -1834,6 +1836,7 @@
   class ShadowRoot extends DocumentFragment {
     constructor(host, mode) {
       super();
+      __anyShadow = true;
       this.__ptHost = host;
       this.__ptMode = mode;
       this.__ptDoc = host.ownerDocument;
@@ -3062,6 +3065,7 @@
     // above is false; opacity and visibility only when asked. Playwright tests
     // visibility with this first, so anything but a boolean hid every element.
     checkVisibility(options) {
+      if ((this.__ptDoc && this.__ptDoc.__ptDead) || (__anyShadow && !__inFlatTree(this))) return false;
       const o = options || {};
       const view = globalThis.getComputedStyle;
       if (!this.isConnected || typeof view !== 'function') return false;
@@ -3313,7 +3317,7 @@
       this.__ptView = null;
       this.__ptCurScript = null;
     }
-    get defaultView() { return this.__ptView; }
+    get defaultView() { return this.__ptDead ? null : this.__ptView; }
     set defaultView(v) { this.__ptView = v; }
     get currentScript() { return this.__ptCurScript; }
     set currentScript(v) { this.__ptCurScript = v; }
@@ -3343,13 +3347,17 @@
     set documentElement(v) { this.__ptDocEl = v; }
     get readyState() { return this.__ptReady; }
     // A user's window is focused; a Chrome DevTools window answers false, a live one true.
-    hasFocus() { return !globalThis.__ptDetached; }
+    hasFocus() { return !globalThis.__ptDetached && !(globalThis.__ptFrameEl && !(this.__ptActive && this.__ptActive !== this.body)); }
     set readyState(v) { this.__ptReady = v; }
     // `<body>` as soon as there is one, never null in a loaded document:
     // fingerprinters bucket the value by type.
     get activeElement() { return (this.__ptActive && __retarget(this.__ptActive, this)) || this.body || null; }
     set activeElement(v) { this.__ptActive = v; }
-    elementFromPoint(x, y) { return __retarget(__elementFromPoint(x, y), this); }
+    // A point inside the viewport always hits at least <html>.
+    elementFromPoint(x, y) {
+      const hit = __retarget(__elementFromPoint(x, y), this);
+      return hit || (this === globalThis.document && x >= 0 && y >= 0 && x < (globalThis.innerWidth || 0) && y < (globalThis.innerHeight || 0) ? this.documentElement : null);
+    }
     getAnimations() { return []; }
     // DOMImplementation: `document.implementation.createHTMLDocument()` is a
     // common way to get a clean document.
@@ -8469,6 +8477,7 @@
     };
 
     def(graphics, 'getBBox', function getBBox() {
+      if (!__svgLaidOut(this) && this.__ptDoc && this.__ptDoc.__ptDead) return svgRect(0, 0, 0, 0);
       // The bbox needs a laid-out tree; otherwise stylesheet rules are not
       // collected yet and text is measured in the wrong face.
       __relayout();
@@ -8630,50 +8639,74 @@
       // inverse: two different paths in Chrome).
       return s === 1 ? w : Math.fround(w / Math.fround(s));
     });
+    // Characters are UTF-16 units of the laid-out text (collapsed spaces have
+    // none); a character inside a grapheme cluster answers for the cluster.
+    const __svgChars = (el) => { __relayout(); return __svgLaidOut(el) ? __s_trim(__svgText(el)) : ''; };
+    const SEG = typeof Intl === 'object' && Intl.Segmenter;
+    let seg = null;
+    const __svgCluster = (full, i) => {
+      if (/^[\x20-\x7e]*$/.test(full) || !SEG) return [i, i + 1];
+      if (!seg) seg = new SEG('en', { granularity: 'grapheme' });
+      for (const x of seg.segment(full)) if (i < x.index + x.segment.length) return [x.index, x.index + x.segment.length];
+      return [i, i + 1];
+    };
+    const __svgIndex = (el, what, i, given) => {
+      if (given < 1) throw __pt_mkErr(TypeError, "Failed to execute '" + what + "' on 'SVGTextContentElement': 1 argument required, but only 0 present.");
+      const full = __svgChars(el), n = Number(i) >>> 0;
+      if (n >= full.length) {
+        throw __pt_mkErr(globalThis.DOMException || Error, "Failed to execute '" + what + "' on 'SVGTextContentElement': The charnum provided (" + n + ') is greater than '
+          + (n === full.length ? 'or equal to ' : '') + 'the maximum bound (' + full.length + ').', 'IndexSizeError');
+      }
+      return [full, n];
+    };
+    const __svgRun = (el) => {
+      const s = __svgScale(el), fs = __svgSizeEff(__usedFontSize(el) || 16, s), font = __svgFont(el);
+      return { s, fs, fam: font.fam, width: (t) => (t ? __textWidth(t, fs, font.fam, font.bold, font.italic) : 0) };
+    };
     def(textContent, 'getSubStringLength', function getSubStringLength(start, n) {
-      __relayout();
-      if (!__svgLaidOut(this)) return 0;
-      const s = __svgScale(this);
-      const fs = __svgSizeEff(__usedFontSize(this) || 16, s);
-      const { fam, bold, italic } = __svgFont(this);
-      const full = __svgText(this);
-      const from = Math.max(0, start | 0), len = Math.max(0, n | 0);
-      const txt = __s_slice(full, from, from + len);
-      if (!txt) return 0;
-      const w = Math.ceil(__textWidth(txt, fs, fam, bold, italic) * 64) / 64;
-      // Length divides by the scale in float32 (the bbox multiplies by the
-      // inverse: two different paths in Chrome).
-      return s === 1 ? w : Math.fround(w / Math.fround(s));
+      const [full, from] = __svgIndex(this, 'getSubStringLength', start, arguments.length);
+      const len = Math.min(Number(n) >>> 0, full.length - from);
+      if (!len) return 0;
+      const a = __svgCluster(full, from)[0], b = __svgCluster(full, from + len - 1)[1];
+      const run = __svgRun(this), w = run.width(__s_slice(full, 0, b)) - run.width(__s_slice(full, 0, a));
+      return run.s === 1 ? w : Math.fround(w / Math.fround(run.s));
     });
     // Char extent: the line box of the element's face (primary font ascent and
     // descent), as wide as the glyph's advance.
     def(textContent, 'getExtentOfChar', function getExtentOfChar(i) {
-      __relayout();
-      if (!__svgLaidOut(this)) return svgRect(0, 0, 0, 0);
-      const s = __svgScale(this);
-      const fs = __svgSizeEff(__usedFontSize(this) || 16, s);
-      const { fam, bold, italic } = __svgFont(this);
-      const full = __svgText(this);
-      let idx = Number(i); if (!isFinite(idx) || idx < 0) idx = 0; idx = Math.floor(idx);
-      if (!full || idx >= full.length) {
-        throw __pt_mkErr(globalThis.DOMException || Error, "Failed to execute 'getExtentOfChar' on 'SVGTextContentElement': The index provided (" + idx + ") is outside the range of characters.", 'IndexSizeError');
-      }
-      // A char includes its surrogate pair and modifiers: an emoji sequence has
-      // one advance.
-      const cps = Array.from(full);
-      let at = 0, ci = 0;
-      for (; ci < cps.length && at + cps[ci].length <= idx; ci++) at += cps[ci].length;
-      const before = __s_slice(full, 0, at);
-      const ch = __s_slice(full, at, at + (cps[ci] ? cps[ci].length : 1)) || __s_slice(full, at, at + 1);
-      const wAll = __textWidth(before + ch, fs, fam, bold, italic), wBefore = before ? __textWidth(before, fs, fam, bold, italic) : 0;
-      const adv = Math.ceil(Math.max(0, wAll - wBefore) * 64) / 64;
-      const fb = __fontBox(fs, fam);
-      const x = num(this, 'x') + wBefore, y = num(this, 'y');
-      if (s === 1) return svgRect(x, y - fb.asc, adv, fb.asc + fb.desc);
+      const [full, n] = __svgIndex(this, 'getExtentOfChar', i, arguments.length);
+      const [a, b] = __svgCluster(full, n), run = __svgRun(this), s = run.s;
+      const before = run.width(__s_slice(full, 0, a)), adv = run.width(__s_slice(full, 0, b)) - before;
+      const fb = __fontBox(run.fs, run.fam);
+      const x = num(this, 'x'), y = num(this, 'y');
+      if (s === 1) return svgRect(x + before, y - fb.asc, adv, fb.asc + fb.desc);
       const fr = Math.fround; const s32 = fr(s), inv = fr(1 / s32);
-      return svgRect(fr(fr(x * s32) * inv), fr(fr(fr(y * s32) - fb.asc) * inv), fr(adv / s32), fr((fb.asc + fb.desc) * inv));
+      return svgRect(fr(fr(fr(x * s32) + before) * inv), fr(fr(fr(y * s32) - fb.asc) * inv), fr(fr(adv) * inv), fr((fb.asc + fb.desc) * inv));
     });
-    def(textContent, 'getNumberOfChars', function getNumberOfChars() { return String(this.textContent || '').length; });
+    const svgPointAt = (el, what, i, given, end) => {
+      const [full, n] = __svgIndex(el, what, i, given);
+      const [a, b] = __svgCluster(full, n), run = __svgRun(el), fr = Math.fround;
+      const at = run.width(__s_slice(full, 0, end ? b : a)), x = num(el, 'x'), y = num(el, 'y');
+      const px = run.s === 1 ? x + at : fr(x + fr(at / fr(run.s)));
+      const p = globalThis.SVGPoint && SVGPoint.prototype ? Object.create(SVGPoint.prototype) : {};
+      const hold = (k, v) => Object.defineProperty(p, k, { value: v, writable: true, enumerable: false, configurable: true });
+      hold('x', px); hold('y', y);
+      return p;
+    };
+    def(textContent, 'getStartPositionOfChar', function getStartPositionOfChar(i) { return svgPointAt(this, 'getStartPositionOfChar', i, arguments.length, false); });
+    def(textContent, 'getEndPositionOfChar', function getEndPositionOfChar(i) { return svgPointAt(this, 'getEndPositionOfChar', i, arguments.length, true); });
+    def(textContent, 'getRotationOfChar', function getRotationOfChar(i) { __svgIndex(this, 'getRotationOfChar', i, arguments.length); return 0; });
+    def(textContent, 'getCharNumAtPosition', function getCharNumAtPosition(point) {
+      if (arguments.length < 1) throw __pt_mkErr(TypeError, "Failed to execute 'getCharNumAtPosition' on 'SVGTextContentElement': 1 argument required, but only 0 present.");
+      const full = __svgChars(this), px = point && Number(point.x) || 0, py = point && Number(point.y) || 0;
+      for (let n = 0; n < full.length;) {
+        const r = this.getExtentOfChar(n);
+        if (px >= r.x && px <= r.x + r.width && py >= r.y && py <= r.y + r.height) return n;
+        n = __svgCluster(full, n)[1];
+      }
+      return -1;
+    });
+    def(textContent, 'getNumberOfChars', function getNumberOfChars() { return __svgChars(this).length; });
 
     // Geometry attributes are `SVGAnimatedLength`, not strings.
     const GEOM_ATTRS = {
@@ -10626,11 +10659,14 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
   // Chrome. A page holding the window reference reads zeros and `closed`.
   globalThis.__pt_detach = () => {
     try { Object.defineProperty(globalThis, '__ptDetached', { value: true, configurable: true }); } catch (e) {}
+    // Its document lives on without a view: no layout, no computed style.
+    try { Object.defineProperty(document, '__ptDead', { value: true, configurable: true, enumerable: false }); } catch (e) {}
     try { globalThis.__pt_setViewport(0, 0); } catch (e) {}
     const nat = (f, n) => { try { Object.defineProperty(f, 'name', { value: n, configurable: true }); } catch (e) {} return globalThis.__pt_native ? __pt_native(f) : f; };
     const put = (k, v) => { try { const d = Object.getOwnPropertyDescriptor(globalThis, k); if (d && !d.configurable) return; Object.defineProperty(globalThis, k, { get: nat(function () { return v; }, 'get ' + k), set: undefined, enumerable: true, configurable: true }); } catch (e) {} };
     put('outerWidth', 0); put('outerHeight', 0); put('closed', true); put('frameElement', null);
-    put('parent', globalThis); put('top', globalThis);
+    put('parent', null); put('top', null);
+    try { const g = { matchMedia(query) { return null; } }.matchMedia; Object.defineProperty(globalThis, 'matchMedia', { value: nat(g, 'matchMedia'), writable: true, enumerable: true, configurable: true }); } catch (e) {}
   };
   globalThis.__pt_setViewport = (w, h) => {
     w = Math.max(0, Math.round(Number(w) || 0));
@@ -16000,6 +16036,8 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
   // Whether a node is in the flat tree: a shadow host's child gets there only
   // through a slot of the same name; the rest are hidden and have no style.
   function __inFlatTree(el) {
+    const own = el.__ptType === 9 ? el : el.__ptDoc;
+    if (own && own.__ptDead) return false;
     // Every step goes up (a slot is below the host it leads back to), so no
     // cap: a cap of 10,000 gave elements deeper than that no style.
     let n = el;
@@ -16423,7 +16461,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
     const st = __computedState.get(el);
     if (st && st.names && st.at === __computedStamp()) return st.names;
     let names = CS_ORDER;
-    if (!el.isConnected || (el.ownerDocument && el.ownerDocument !== document && !el.ownerDocument.defaultView)) names = [];
+    if (!el.isConnected || (el.ownerDocument && el.ownerDocument.__ptDead) || (el.ownerDocument && el.ownerDocument !== document && !el.ownerDocument.defaultView)) names = [];
     if (st && st.at === __computedStamp()) st.names = names;
     return names;
   }
@@ -17263,6 +17301,8 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
   function __boxOf(el) {
     if (!el || el.__ptType !== ELEMENT_NODE) return null;
     const doc = el.ownerDocument;
+    // The document of a removed frame has no layout.
+    if (doc && doc.__ptDead) return null;
     if (doc && doc !== globalThis.document) {
       // A node of another document is laid out by its own realm; ask its
       // document for the layout stamp.
@@ -17273,7 +17313,8 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
       return doc.__ptLayoutV != null && el.__ptBoxV === doc.__ptLayoutV ? el.__ptBox : null;
     }
     __relayout();
-    return el.__ptBoxV === __layoutBuilt ? el.__ptBox : null; // detached/hidden → no box
+    // Detached, hidden, or a host's child no slot takes: no box.
+    return el.__ptBoxV === __layoutBuilt && (!__anyShadow || __inFlatTree(el)) ? el.__ptBox : null;
   }
 
   /// Rect list: Chrome returns a `DOMRectList`, not an array, and pages read
