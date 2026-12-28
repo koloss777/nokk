@@ -10756,6 +10756,32 @@ mod tests {
         }), "{out}");
     }
 
+    /// A hit test skips `pointer-events: none` and hidden elements. Turnstile keeps a
+    /// full-size SVG over its checkbox; the click landed on the SVG and never reached
+    /// the control.
+    #[tokio::test]
+    async fn a_hit_test_skips_pointer_events_none_and_hidden_boxes() {
+        let _serial = serial().await;
+        let engine = engine(1, 2);
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html(
+            "https://example.com/",
+            "<html><body style=\"margin:0\"><div style=\"position:relative;width:300px;height:65px\">\
+             <input id=cb type=checkbox style=\"position:absolute;left:9px;top:22px;width:24px;height:24px\">\
+             <div id=ov style=\"position:absolute;inset:0;pointer-events:none\"><span id=kid style=\"position:absolute;inset:0\"></span></div>\
+             <div id=hid style=\"position:absolute;inset:0;visibility:hidden\"></div>\
+             <div id=on style=\"position:absolute;left:250px;top:0;width:50px;height:65px\"></div></div></body></html>",
+        )
+        .await
+        .unwrap();
+        let out = probe(&ctx, r#"__ptJSON.stringify({
+            over: document.elementFromPoint(22, 32).id,
+            inherited: document.elementFromPoint(100, 10).tagName,
+            on: document.elementFromPoint(260, 10).id,
+        })"#).await;
+        assert_eq!(out, serde_json::json!({ "over": "cb", "inherited": "DIV", "on": "on" }), "{out}");
+    }
+
     /// CSSOM as in Chrome 151: rules and sheets carry no own properties (a
     /// keyframes rule only its index), every member is a prototype accessor, and
     /// rule text is Chrome's (quoted urls, `0%` keyframes, condition text, the

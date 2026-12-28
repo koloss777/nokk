@@ -16991,7 +16991,15 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
     for (let i = __boxes.length - 1; i >= 0; i--) {
       const el = __boxes[i], b = el.__ptBox;
       if (!b || b.w <= 0 || b.h <= 0) continue;
-      if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) return el;
+      if (x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h) {
+        // Hit testing skips `pointer-events: none` (inherited) and what is not
+        // visible: a widget keeps a full-size SVG over its checkbox this way.
+        const pe = __computedValue(el, 'pointer-events');
+        if (pe === 'none') continue;
+        const vis = __computedValue(el, 'visibility');
+        if (vis === 'hidden' || vis === 'collapse') continue;
+        return el;
+      }
     }
     return null;
   }
