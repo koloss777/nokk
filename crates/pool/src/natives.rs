@@ -90,6 +90,7 @@ pub fn install(scope: &mut v8::PinScope) {
     bind(scope, "__pt_focusSeq", focus_seq);
     bind(scope, "__pt_callerWindow", caller_window);
     bind(scope, "__pt_undetectable", undetectable);
+    bind(scope, "__pt_namesObject", names_object);
     let raw: v8::FunctionCallback = v8::MapFnTo::map_fn_to(call_item);
     note_ref(raw as usize);
 
@@ -2567,6 +2568,9 @@ struct ProtoTemplates {
     loc: v8::Global<v8::FunctionTemplate>,
 }
 
+/// Made on first use: an isolate started from the snapshot has no `ProtoTemplates`.
+struct NamesTemplate(v8::Global<v8::ObjectTemplate>);
+
 fn note_ref(p: usize) {
     if let Ok(mut v) = NATIVE_REFS.lock() {
         if !v.contains(&p) {
@@ -2681,6 +2685,175 @@ fn named_props_query<'s>(
     v8::Intercepted::kYes
 }
 
+// ---- objects with named properties (`dataset`) -----------------------------
+//
+// Interceptors rather than a Proxy: V8 runs them in the caller's context, so an
+// error belongs to the window whose script (or `Reflect.set`) touched the object,
+// as in Chrome. A Proxy trap always throws in the window that made the proxy.
+
+/// Call `name` of the JS handler kept in the object.
+fn names_call<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    holder: v8::Local<'s, v8::Object>,
+    name: &str,
+    argv: &[v8::Local<'s, v8::Value>],
+) -> Option<v8::Local<'s, v8::Value>> {
+    let h = v8::Local::<v8::Object>::try_from(v8::Local::<v8::Value>::try_from(holder.get_internal_field(scope, 0)?).ok()?).ok()?;
+    let key = v8::String::new(scope, name)?;
+    let f = v8::Local::<v8::Function>::try_from(h.get(scope, key.into())?).ok()?;
+    f.call(scope, h.into(), argv)
+}
+
+/// Throw `[class, message, name]` as an object of the current context.
+fn names_throw<'s>(scope: &mut v8::PinScope<'s, '_>, what: v8::Local<'s, v8::Array>) {
+    let global = scope.get_current_context().global(scope);
+    let Some(class) = what.get_index(scope, 0) else { return };
+    let Some(ctor) = global.get(scope, class) else { return };
+    let Some(key) = v8::String::new(scope, "__pt_mkErr") else { return };
+    let Some(make) = global.get(scope, key.into()) else { return };
+    let Ok(make) = v8::Local::<v8::Function>::try_from(make) else { return };
+    let (Some(msg), Some(name)) = (what.get_index(scope, 1), what.get_index(scope, 2)) else { return };
+    if let Some(err) = make.call(scope, global.into(), &[ctor, msg, name]) {
+        scope.throw_exception(err);
+    }
+}
+
+fn names_store<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    holder: v8::Local<'s, v8::Object>,
+    method: &str,
+    key: v8::Local<'s, v8::Value>,
+    value: v8::Local<'s, v8::Value>,
+) -> v8::Intercepted {
+    if let Some(r) = names_call(scope, holder, method, &[key, value]) {
+        if let Ok(what) = v8::Local::<v8::Array>::try_from(r) {
+            names_throw(scope, what);
+        }
+    }
+    v8::Intercepted::kYes
+}
+
+fn names_define<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    holder: v8::Local<'s, v8::Object>,
+    key: v8::Local<'s, v8::Value>,
+    desc: &v8::PropertyDescriptor,
+) -> v8::Intercepted {
+    let undefined: v8::Local<v8::Value> = v8::undefined(scope).into();
+    if desc.has_get() || desc.has_set() {
+        return names_store(scope, holder, "accessor", key, undefined);
+    }
+    let value = if desc.has_value() { v8::Local::new(scope, desc.value()) } else { undefined };
+    names_store(scope, holder, "set", key, value)
+}
+
+macro_rules! names_handlers {
+    ($get:ident, $set:ident, $query:ident, $del:ident, $def:ident, $key:ty, $conv:expr) => {
+        fn $get<'s>(scope: &mut v8::PinScope<'s, '_>, key: $key, args: v8::PropertyCallbackArguments<'s>, mut rv: v8::ReturnValue<v8::Value>) -> v8::Intercepted {
+            let Some(key) = $conv(scope, key) else { return v8::Intercepted::kNo };
+            match names_call(scope, args.holder(), "get", &[key]) {
+                Some(v) if !v.is_undefined() => {
+                    rv.set(v);
+                    v8::Intercepted::kYes
+                }
+                _ => v8::Intercepted::kNo,
+            }
+        }
+        fn $set<'s>(scope: &mut v8::PinScope<'s, '_>, key: $key, value: v8::Local<'s, v8::Value>, args: v8::PropertyCallbackArguments<'s>, _rv: v8::ReturnValue<v8::Boolean>) -> v8::Intercepted {
+            let Some(key) = $conv(scope, key) else { return v8::Intercepted::kNo };
+            names_store(scope, args.holder(), "set", key, value)
+        }
+        fn $query<'s>(scope: &mut v8::PinScope<'s, '_>, key: $key, args: v8::PropertyCallbackArguments<'s>, mut rv: v8::ReturnValue<v8::Integer>) -> v8::Intercepted {
+            let Some(key) = $conv(scope, key) else { return v8::Intercepted::kNo };
+            match names_call(scope, args.holder(), "get", &[key]) {
+                Some(v) if !v.is_undefined() => {
+                    rv.set_int32(0);
+                    v8::Intercepted::kYes
+                }
+                _ => v8::Intercepted::kNo,
+            }
+        }
+        fn $del<'s>(scope: &mut v8::PinScope<'s, '_>, key: $key, args: v8::PropertyCallbackArguments<'s>, mut rv: v8::ReturnValue<v8::Boolean>) -> v8::Intercepted {
+            let Some(key) = $conv(scope, key) else { return v8::Intercepted::kNo };
+            if !names_call(scope, args.holder(), "del", &[key]).is_some_and(|v| v.is_true()) {
+                return v8::Intercepted::kNo;
+            }
+            rv.set_bool(true);
+            v8::Intercepted::kYes
+        }
+        fn $def<'s>(scope: &mut v8::PinScope<'s, '_>, key: $key, desc: &v8::PropertyDescriptor, args: v8::PropertyCallbackArguments<'s>, _rv: v8::ReturnValue<v8::Boolean>) -> v8::Intercepted {
+            let Some(key) = $conv(scope, key) else { return v8::Intercepted::kNo };
+            names_define(scope, args.holder(), key, desc)
+        }
+    };
+}
+
+fn name_key<'s>(_scope: &mut v8::PinScope<'s, '_>, key: v8::Local<'s, v8::Name>) -> Option<v8::Local<'s, v8::Value>> {
+    Some(key.into())
+}
+
+fn index_key<'s>(scope: &mut v8::PinScope<'s, '_>, key: u32) -> Option<v8::Local<'s, v8::Value>> {
+    v8::String::new(scope, &key.to_string()).map(Into::into)
+}
+
+names_handlers!(names_get, names_set, names_query, names_del, names_def, v8::Local<'s, v8::Name>, name_key);
+names_handlers!(index_get, index_set, index_query, index_del, index_def, u32, index_key);
+
+fn names_keys<'s>(scope: &mut v8::PinScope<'s, '_>, args: v8::PropertyCallbackArguments<'s>, mut rv: v8::ReturnValue<v8::Array>) {
+    if let Some(Ok(a)) = names_call(scope, args.holder(), "keys", &[]).map(v8::Local::<v8::Array>::try_from) {
+        rv.set(a);
+    }
+}
+
+fn names_template<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Local<'s, v8::ObjectTemplate> {
+    use v8::MapFnTo;
+    macro_rules! raw {
+        ($t:ty, $f:expr) => {{
+            let p: $t = $f.map_fn_to();
+            note_ref(p as usize);
+            p
+        }};
+    }
+    let t = v8::ObjectTemplate::new(scope);
+    t.set_internal_field_count(1);
+    t.set_named_property_handler(
+        v8::NamedPropertyHandlerConfiguration::new()
+            .getter_raw(raw!(v8::NamedPropertyGetterCallback, names_get))
+            .setter_raw(raw!(v8::NamedPropertySetterCallback, names_set))
+            .query_raw(raw!(v8::NamedPropertyQueryCallback, names_query))
+            .deleter_raw(raw!(v8::NamedPropertyDeleterCallback, names_del))
+            .enumerator_raw(raw!(v8::NamedPropertyEnumeratorCallback, names_keys))
+            .definer_raw(raw!(v8::NamedPropertyDefinerCallback, names_def))
+            .flags(v8::PropertyHandlerFlags::ONLY_INTERCEPT_STRINGS),
+    );
+    t.set_indexed_property_handler(
+        v8::IndexedPropertyHandlerConfiguration::new()
+            .getter_raw(raw!(v8::IndexedPropertyGetterCallback, index_get))
+            .setter_raw(raw!(v8::IndexedPropertySetterCallback, index_set))
+            .query_raw(raw!(v8::IndexedPropertyQueryCallback, index_query))
+            .deleter_raw(raw!(v8::IndexedPropertyDeleterCallback, index_del))
+            .definer_raw(raw!(v8::IndexedPropertyDefinerCallback, index_def)),
+    );
+    t
+}
+
+/// `__pt_namesObject(handler, proto)`: `handler` has `get(name)`, `set(name,
+/// value)`, `accessor(name)`, `del(name)` and `keys()`; the two writers return
+/// `[class, message, name]` for an error to throw.
+fn names_object(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+    if scope.get_slot::<std::rc::Rc<NamesTemplate>>().is_none() {
+        let t = names_template(scope);
+        let t = v8::Global::new(scope, t);
+        scope.set_slot(std::rc::Rc::new(NamesTemplate(t)));
+    }
+    let Some(t) = scope.get_slot::<std::rc::Rc<NamesTemplate>>().cloned() else { return };
+    let t = v8::Local::new(scope, &t.0);
+    let Some(o) = t.new_instance(scope) else { return };
+    o.set_internal_field(0, args.get(0).into());
+    o.set_prototype(scope, args.get(1));
+    rv.set(o.into());
+}
+
 fn build_proto_templates(scope: &mut v8::PinScope<'_, '_, ()>) -> ProtoTemplates {
     use v8::MapFnTo;
     let ctor: v8::FunctionCallback = template_ctor.map_fn_to();
@@ -2733,6 +2906,7 @@ fn proto_templates_ready(scope: &mut v8::PinScope<'_, '_, ()>) {
 /// global handles (the templates reach the snapshot via context objects).
 pub(crate) fn drop_proto_templates(iso: &mut v8::Isolate) {
     let _ = iso.remove_slot::<std::rc::Rc<ProtoTemplates>>();
+    let _ = iso.remove_slot::<std::rc::Rc<NamesTemplate>>();
 }
 
 /// Page context: the global comes from the Window template (immutable

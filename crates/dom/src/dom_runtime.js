@@ -6454,24 +6454,20 @@
   // One live DOMStringMap per element.
   function makeDataset(el) {
     if (el.__ptDataset) return el.__ptDataset;
-    const M = globalThis.DOMStringMap, target = Object.create(M && M.prototype ? M.prototype : Object.prototype);
     const attr = (p) => 'data-' + dash(p);
-    const names = () => el.getAttributeNames().filter((k) => __s_startsWith(k, 'data-') && !/[A-Z]/.test(k)).map((k) => camel(__s_slice(k, 5)));
-    const own = (p) => typeof p === 'string' && !/-[a-z]/.test(p) && __ptHasA(el, attr(p));
-    const map = __ptProxy(target, {
-      get: (t, p, r) => (own(p) ? __ptGetA(el, attr(p)) : Reflect.get(t, p, r)),
-      set: (t, p, v) => {
-        if (typeof p !== 'string') return Reflect.set(t, p, v);
-        if (/-[a-z]/.test(p)) throw __pt_mkErr(globalThis.DOMException || Error, "Failed to set a named property '" + p + "' on 'DOMStringMap': '" + p + "' is not a valid property name.", 'SyntaxError');
-        __ptSetA(el, attr(p), String(v));
-        return true;
+    const bad = (p) => /-[a-z]/.test(p);
+    const fail = (p) => "Failed to set a named property '" + p + "' on 'DOMStringMap': ";
+    const map = __pt_namesObject({
+      get: (p) => (!bad(p) && __ptHasA(el, attr(p)) ? __ptGetA(el, attr(p)) : undefined),
+      set: (p, v) => {
+        v = '' + v;
+        if (bad(p)) return ['DOMException', fail(p) + "'" + p + "' is not a valid property name.", 'SyntaxError'];
+        __ptSetA(el, attr(p), v);
       },
-      has: (t, p) => own(p) || Reflect.has(t, p),
-      deleteProperty: (t, p) => { if (own(p)) { __ptDelA(el, attr(p)); return true; } return Reflect.deleteProperty(t, p); },
-      ownKeys: (t) => names().concat(Reflect.ownKeys(t)),
-      getOwnPropertyDescriptor: (t, p) => (own(p) ? { value: __ptGetA(el, attr(p)), writable: true, enumerable: true, configurable: true } : Reflect.getOwnPropertyDescriptor(t, p)),
-      defineProperty: (t, p, d) => { if (typeof p !== 'string') return Reflect.defineProperty(t, p, d); __ptSetA(el, attr(p), String(d.value)); return true; },
-    });
+      accessor: (p) => ['TypeError', fail(p) + 'Accessor properties are not allowed.'],
+      del: (p) => { if (bad(p) || !__ptHasA(el, attr(p))) return false; __ptDelA(el, attr(p)); return true; },
+      keys: () => el.getAttributeNames().filter((k) => __s_startsWith(k, 'data-') && !/[A-Z]/.test(k)).map((k) => camel(__s_slice(k, 5))),
+    }, globalThis.DOMStringMap.prototype);
     Object.defineProperty(el, '__ptDataset', { value: map, enumerable: false, writable: true });
     return map;
   }

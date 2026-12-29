@@ -14933,6 +14933,33 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
         );
     }
 
+    /// An error from `dataset` belongs to the window whose script touched it, not
+    /// to the element's: a frame's `Reflect.set` throws the frame's DOMException.
+    #[tokio::test]
+    async fn dataset_errors_belong_to_the_caller() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", "<!doctype html><body></body>").await.unwrap();
+        let out = ctx
+            .evaluate(
+                r#"(() => {
+                  const f = document.body.appendChild(document.createElement('iframe')), W = f.contentWindow;
+                  const d = document.createElement('div'), m = d.dataset;
+                  const from = (w) => { try { w.Reflect.set(m, 'foo-bar', 'x'); } catch (e) { return [e.name, e instanceof DOMException, e instanceof W.DOMException].join(); } };
+                  m.fooBar = 5; m[7] = 1;
+                  const keys = Object.keys(m).join(), html = d.outerHTML;
+                  return [from(window), from(W), keys, html, delete m[7], 7 in m, 'fooBar' in m, m.zz === undefined, m === d.dataset, m.constructor.name].join('|');
+                })()"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            serde_json::json!("SyntaxError,true,false|SyntaxError,false,true|fooBar,7|<div data-foo-bar=\"5\" data-7=\"1\"></div>|true|false|true|true|true|DOMStringMap")
+        );
+    }
+
     /// DOM behaviour Cloudflare's widget probes one line at a time (its answers in
     /// Chrome 151 are all "yes").
     #[tokio::test]
