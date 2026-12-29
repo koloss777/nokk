@@ -9246,11 +9246,7 @@ const FETCH_TEMPLATE: &str = r#"(() => {
         function (v) { this.__ptX.onreadystatechange = typeof v === 'function' ? v : null; });
 
     const fire = (self, type, extra) => {
-      const ev = Object.assign({
-        type, target: self, currentTarget: self, isTrusted: true,
-        lengthComputable: false, loaded: 0, total: 0, bubbles: false, cancelable: false,
-      }, extra || {});
-      self.dispatchEvent(ev);
+      __pt_send(self, type, type === 'readystatechange' ? null : { lengthComputable: false, loaded: 0, total: 0, ...(extra || {}) });
     };
     // Order matters: `readystatechange` reaches both the handler property and
     // the listeners.

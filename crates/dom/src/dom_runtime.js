@@ -315,6 +315,28 @@
     }
     return __metaHints.splice(0);
   }, configurable: true, enumerable: false });
+  // Live NodeIterators: one whose reference node leaves the tree moves to what
+  // stands next to the removed subtree.
+  let __iterators = [];
+  const __iteratorsLeave = (gone) => {
+    __iterators = __iterators.filter((w) => {
+      const it = w.deref();
+      if (!it) return false;
+      let inside = false;
+      for (let n = it.__ptRef; n && n !== it.__ptRoot; n = n.__ptParent) if (n === gone) { inside = true; break; }
+      if (!inside) return true;
+      if (it.__ptBefore) {
+        let next = null;
+        for (let n = gone; n && n !== it.__ptRoot; n = n.__ptParent) if (n.nextSibling) { next = n.nextSibling; break; }
+        if (next) { it.__ptRef = next; return true; }
+        it.__ptBefore = false;
+      }
+      let prev = gone.previousSibling;
+      while (prev && prev.__ptKids && prev.__ptKids.length) prev = prev.__ptKids[prev.__ptKids.length - 1];
+      it.__ptRef = prev || gone.__ptParent;
+      return true;
+    });
+  };
   const __connectWalk = (node) => __walkTree(node, (n) => {
     if (__isFrameEl(n)) __framesSeq++;
     if (n.__ptLocal === 'meta') __noteMeta(n);
@@ -479,9 +501,32 @@
   };
   __arrayIterable(__nodeListProto);
 
+  // A live collection: the same object each time, filled again when the tree
+  // has changed.
+  function __liveCollection(node, key, find) {
+    let all = node.__ptLiveLists;
+    if (!all) { all = new Map(); Object.defineProperty(node, '__ptLiveLists', { value: all, enumerable: false }); }
+    let list = all.get(key);
+    if (!list) {
+      list = Object.create(__link('HTMLCollection', __collectionProto));
+      Object.defineProperty(list, '__ptFind', { value: find, enumerable: false });
+      all.set(key, list);
+    }
+    __liveFill(list);
+    return list;
+  }
+  function __liveFill(list) {
+    if (list.__ptSeq === __layoutSeq) return;
+    const now = list.__ptFind(), prev = list.__ptLen | 0;
+    for (let i = 0; i < now.length; i++) if (list[i] !== now[i]) list[i] = now[i];
+    for (let i = now.length; i < prev; i++) delete list[i];
+    Object.defineProperty(list, '__ptLen', { value: now.length, enumerable: false, configurable: true });
+    Object.defineProperty(list, '__ptSeq', { value: __layoutSeq, enumerable: false, configurable: true });
+  }
+  const __childElements = (node) => __liveCollection(node, '>', () => node.__ptKids.filter((n) => n.__ptType === ELEMENT_NODE));
   const __collectionProto = {
-    get length() { return this.__ptLen | 0; },
-    item(i) { return this[i] != null ? this[i] : null; },
+    get length() { if (this.__ptFind) __liveFill(this); return this.__ptLen | 0; },
+    item(i) { if (this.__ptFind) __liveFill(this); return this[i] != null ? this[i] : null; },
     namedItem(n) {
       for (let i = 0; i < this.length; i++) {
         const e = this[i];
@@ -662,6 +707,27 @@
     if (!a) { a = __attr(el, name, el.__ptAttrs.get(name)); m.set(name, a); }
     return a;
   }
+  const __needAttr = (a, method) => {
+    if (!a || a.__ptName === undefined || a.__ptValue === undefined) throw __pt_mkErr(TypeError, "Failed to execute '" + method + "' on 'Element': parameter 1 is not of type 'Attr'.");
+  };
+  // Puts an Attr on an element; answers the one it replaced.
+  function __attrAttach(el, args, method) {
+    __needArgs(args.length, 1, method, 'Element');
+    const a = args[0];
+    __needAttr(a, method);
+    if (a.__ptOwner === el) return a;
+    if (a.__ptOwner) {
+      throw __pt_mkErr(globalThis.DOMException || Error, "Failed to execute '" + method + "' on 'Element': The node provided is an attribute node that is already an attribute of another Element; attribute nodes must be explicitly cloned.", 'InUseAttributeError');
+    }
+    const name = a.__ptName, old = el.__ptAttrs.has(name) ? __attrNode(el, name) : null, last = old && old.value;
+    if (old) { el.__ptAttrNodes.delete(name); old.__ptValue = last; old.__ptOwner = null; }
+    if (a.__ptAttrInfo) el.setAttributeNS(a.__ptAttrInfo[0], name, a.__ptValue); else __ptSetA(el, name, a.__ptValue);
+    if (!el.__ptAttrNodes) Object.defineProperty(el, '__ptAttrNodes', { value: new Map() });
+    el.__ptAttrNodes.set(name, a);
+    a.__ptOwner = el;
+    __attrMapSync(el);
+    return old;
+  }
   // An attribute went away: its Attr is detached with its last value.
   function __attrDetach(el, name, old) {
     const m = el.__ptAttrNodes, a = m && m.get(name);
@@ -723,6 +789,16 @@
 
   // `classList` is a live DOMTokenList that writes back to the attribute; an
   // interface, not a literal with methods.
+  const __tokenCheck = (method, token) => {
+    const t = String(token), head = "Failed to execute '" + method + "' on 'DOMTokenList': The token provided ";
+    if (t === '') throw __pt_mkErr(globalThis.DOMException || Error, head + 'must not be empty.', 'SyntaxError');
+    if (/[\t\n\f\r ]/.test(t)) throw __pt_mkErr(globalThis.DOMException || Error, head + "('" + t + "') contains HTML space characters, which are not valid in tokens.", 'InvalidCharacterError');
+  };
+  // No attribute is made for an empty list.
+  const __tokenWrite = (list, tokens) => {
+    if (!tokens.length && __ptGetL(list.__ptEl, 'class') == null) return;
+    __ptSetA(list.__ptEl, 'class', tokens.join(' '));
+  };
   const __tokenListProto = {
     get [Symbol.toStringTag]() { return 'DOMTokenList'; },
     get value() { return __ptGetL(this.__ptEl, 'class') || ''; },
@@ -733,21 +809,31 @@
     item(i) { const t = this.__ptTokens(); return i >= 0 && i < t.length ? t[i] : null; },
     contains(c) { return __s_includes(this.__ptTokens(), String(c)); },
     add(...cs) { const t = this.__ptTokens();
+      for (const c of cs) __tokenCheck('add', c);
       for (const c of cs) if (!__s_includes(t, String(c))) t.push(String(c));
-      __ptSetA(this.__ptEl, 'class', t.join(' ')); },
+      __tokenWrite(this, t); },
     remove(...cs) { const drop = cs.map(String);
-      __ptSetA(this.__ptEl, 'class', this.__ptTokens().filter((c) => !__s_includes(drop, c)).join(' ')); },
-    toggle(c, force) { const t = this.__ptTokens(), has = __s_includes(t, String(c));
-      if (force === true || (force === undefined && !has)) {
-        if (!has) t.push(String(c));
-        __ptSetA(this.__ptEl, 'class', t.join(' '));
+      for (const c of cs) __tokenCheck('remove', c);
+      __tokenWrite(this, this.__ptTokens().filter((c) => !__s_includes(drop, c))); },
+    toggle(c, force) { __needArgs(arguments.length, 1, 'toggle', 'DOMTokenList');
+      __tokenCheck('toggle', c);
+      const t = this.__ptTokens(), has = __s_includes(t, String(c));
+      if (has) {
+        if (force === undefined || !force) { __tokenWrite(this, t.filter((x) => x !== String(c))); return false; }
         return true;
       }
-      __ptSetA(this.__ptEl, 'class', t.filter((x) => x !== String(c)).join(' '));
+      if (force === undefined || force) { t.push(String(c)); __tokenWrite(this, t); return true; }
       return false; },
-    replace(from, to) { const t = this.__ptTokens(), i = __s_indexOf(t, String(from));
-      if (i < 0) return false;
-      t[i] = String(to); __ptSetA(this.__ptEl, 'class', t.join(' ')); return true; },
+    replace(from, to) { __needArgs(arguments.length, 2, 'replace', 'DOMTokenList');
+      __tokenCheck('replace', from); __tokenCheck('replace', to);
+      const t = this.__ptTokens(), a = String(from), b = String(to);
+      if (!__s_includes(t, a)) return false;
+      // The first of the two becomes the new token, the other goes.
+      let done = false;
+      const out = [];
+      for (const x of t) { if (x !== a && x !== b) out.push(x); else if (!done) { out.push(b); done = true; } }
+      __tokenWrite(this, out);
+      return true; },
     supports() { throw __pt_mkErr(TypeError, "Failed to execute 'supports' on 'DOMTokenList': DOMTokenList has no supported tokens."); },
     toString() { return this.value; },
   };
@@ -771,7 +857,7 @@
       list = Object.create(proto);
       Object.defineProperty(list, '__ptEl', { value: el });
       Object.defineProperty(list, '__ptTokens', {
-        value: () => __s_split(__ptGetL(el, 'class') || '', /\s+/).filter(Boolean),
+        value: () => [...new Set(__s_split(__ptGetL(el, 'class') || '', /[\t\n\f\r ]+/).filter(Boolean))],
       });
       Object.defineProperty(el, '__ptTokenList', { value: list, enumerable: false, writable: true });
     }
@@ -791,7 +877,8 @@
     return { cap: !!opts.capture, once: !!opts.once, passive: !!opts.passive, signal: opts.signal || null };
   };
   function __ptAddListener(t, store, type, fn, opts) {
-    if (!fn) return;
+    if (fn == null) return;
+    if (typeof fn !== 'function' && typeof fn !== 'object') throw __pt_mkErr(TypeError, "Failed to execute 'addEventListener' on 'EventTarget': parameter 2 is not of type 'Object'.");
     const o = __ptListenOpts(opts);
     if (o.signal && o.signal.aborted) return;
     const l = store[type] || (store[type] = []);
@@ -865,12 +952,12 @@
   // ancestor, so a fresh node costs no walk.
   function __needNotAncestor(parent, node, method, iface) {
     if (!node || node.__ptType === undefined) return;
-    if (node !== parent && !(node.__ptKids && node.__ptKids.length) && !node.__ptShadow) return;
+    if (node !== parent && !(node.__ptKids && node.__ptKids.length) && !node.__ptShadow && !node.__ptContent) return;
     // Up from the parent; past 64 levels a small subtree (a fresh node with
     // its text) is searched for the parent instead of walking up a deep tree.
     let steps = 0;
-    for (let p = parent; p; p = p.__ptParent || p.__ptHost) {
-      if (++steps === 64 && !__subtreeHolds(node, parent, 64)) return;
+    for (let p = parent; p; p = p.__ptParent || p.__ptHost || p.__ptTplHost) {
+      if (++steps === 64 && !node.__ptContent && !__subtreeHolds(node, parent, 64)) return;
       if (p === node) {
         throw __pt_mkErr(globalThis.DOMException || Error,
           "Failed to execute '" + method + "' on '" + iface + "': The new child element contains the parent.",
@@ -1099,6 +1186,7 @@
       }
       const prev = this.__ptKids[i - 1] || null, next = this.__ptKids[i + 1] || null;
       __moNodeWillDetach(this, child);
+      if (__iterators.length) __iteratorsLeave(child);
       this.__ptKids.splice(i, 1); child.__ptParent = null; __connRemovals++; __markDirty(this); __styleTouchKids(this, null, i); __hasNoteTree(child);
       __mutation(__childListRecord(this, [], [child], prev, next));
       // A removed frame is a closed browsing context. Without this its V8 context
@@ -1193,6 +1281,17 @@
       __ptRemoveListener(this.__ptLis, type, fn, opts);
     }
     __ptDispatch(event) {
+      const E = event && event.__ptE;
+      if (E) {
+        if (E.uninit || E.sending) {
+          throw __pt_mkErr(globalThis.DOMException || Error, "Failed to execute 'dispatchEvent' on 'EventTarget': The event " + (E.uninit ? 'provided is uninitialized.' : 'is already being dispatched.'), 'InvalidStateError');
+        }
+        E.sending = true;
+        try { return Node.prototype.__ptDispatchNow.call(this, event); } finally { E.sending = false; }
+      }
+      return Node.prototype.__ptDispatchNow.call(this, event);
+    }
+    __ptDispatchNow(event) {
       __ptEvSet(event, 'target', this);
       // `window.event` is the event being handled right now; inside a handler
       // Chrome has the event there.
@@ -1422,6 +1521,8 @@
           __ptRemoveListener(t.__ptLis, type, fn, opts);
         }],
         ['dispatchEvent', function dispatchEvent(event) {
+          __needArgs(arguments.length, 1, 'dispatchEvent', 'EventTarget');
+          if (!event || (typeof event !== 'object') || (!event.__ptE && !(event instanceof globalThis.Event))) throw __pt_mkErr(TypeError, "Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
           const t = self_(this);
           return Node.prototype.__ptDispatch.call(t, event);
         }],
@@ -1767,7 +1868,7 @@
     get [Symbol.toStringTag]() { return 'DocumentFragment'; }
     // Fragments are cloneable too; `importNode` and `<template>` content need it.
     __ptShallowClone() { const f = new DocumentFragment(); f.__ptDoc = this.ownerDocument; return f; }
-    get children() { return __collection(this.__ptKids.filter((n) => n.__ptType === ELEMENT_NODE)); }
+    get children() { return __childElements(this); }
     get childElementCount() { return this.__ptKids.filter((n) => n.__ptType === ELEMENT_NODE).length; }
     get firstElementChild() { return this.__ptKids.find((n) => n.__ptType === ELEMENT_NODE) || null; }
     get lastElementChild() {
@@ -1865,7 +1966,7 @@
     }
     // A collection, not an array: `document.children` is an HTMLCollection,
     // and `Object.prototype.toString` says so.
-    get children() { return __collection(this.__ptKids.filter(n => n.__ptType === ELEMENT_NODE)); }
+    get children() { return __childElements(this); }
     get firstElementChild() { return this.children[0] || null; }
     get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
     get childElementCount() { return this.children.length; }
@@ -1877,8 +1978,8 @@
     get adoptedStyleSheets() { return this.__ptAdopted || (this.__ptAdopted = []); }
     set adoptedStyleSheets(v) { this.__ptAdopted = v; }
     getElementById(id) { const want = String(id); return firstMatch(this, (e) => __ptGetL(e, 'id') === want); }
-    getElementsByTagName(t) { return __collection(__tags(this, t)); }
-    getElementsByClassName(c) { return __collection(__byClass(this, c)); }
+    getElementsByTagName(t) { return __liveCollection(this, 'tag ' + t, () => __tags(this, t)); }
+    getElementsByClassName(c) { return __liveCollection(this, 'class ' + c, () => __byClass(this, c)); }
     querySelector(sel) {
       __needArgs(arguments.length, 1, 'querySelector', this.constructor && this.constructor.name || 'Element');
       return queryFirst(this, __checkSelector(sel, 'querySelector', this.constructor && this.constructor.name || 'Element'));
@@ -2152,6 +2253,41 @@
       __needArgs(arguments.length, 1, 'getAttributeNode', 'Element');
       const name = __attrName(this, n);
       return this.__ptAttrs.has(name) ? __attrNode(this, name) : null;
+    }
+    getAttributeNodeNS(ns, local) {
+      __needArgs(arguments.length, 2, 'getAttributeNodeNS', 'Element');
+      for (const name of this.__ptAttrs.keys()) {
+        const i = __attrNsOf(this, name);
+        if (i ? i[0] === (ns || null) && i[2] === String(local) : !ns && name === String(local)) return __attrNode(this, name);
+      }
+      return null;
+    }
+    setAttributeNode(attr) { return __attrAttach(this, arguments, 'setAttributeNode'); }
+    setAttributeNodeNS(attr) { return __attrAttach(this, arguments, 'setAttributeNodeNS'); }
+    removeAttributeNode(attr) {
+      __needArgs(arguments.length, 1, 'removeAttributeNode', 'Element');
+      __needAttr(attr, 'removeAttributeNode');
+      if (attr.__ptOwner !== this) {
+        throw __pt_mkErr(globalThis.DOMException || Error, "Failed to execute 'removeAttributeNode' on 'Element': The node provided is owned by another element.", 'NotFoundError');
+      }
+      __ptDelA(this, attr.__ptName);
+      return attr;
+    }
+    toggleAttribute(name, force) {
+      __needArgs(arguments.length, 1, 'toggleAttribute', 'Element');
+      const raw = String(name);
+      if (raw === '' || /[\t\n\f\r \/>=\0]/.test(raw)) {
+        throw __pt_mkErr(globalThis.DOMException || Error, "Failed to execute 'toggleAttribute' on 'Element': '" + raw + "' is not a valid attribute name.", 'InvalidCharacterError');
+      }
+      const n = __attrName(this, raw);
+      if (__ptHasA(this, n)) {
+        if (force !== undefined && force) return true;
+        __ptDelA(this, n);
+        return false;
+      }
+      if (force !== undefined && !force) return false;
+      __ptSetA(this, n, '');
+      return true;
     }
     get attributes() { return __namedNodeMap(this); }
 
@@ -2668,7 +2804,7 @@
     get htmlFor() { return __ptGetL(this, 'for') || ''; }
     set htmlFor(v) { __ptSetA(this, 'for', v); }
 
-    get children() { return __collection(this.__ptKids.filter(n => n.__ptType === ELEMENT_NODE)); }
+    get children() { return __childElements(this); }
     get childElementCount() { return this.children.length; }
     get firstElementChild() { return this.children[0] || null; }
     get lastElementChild() { const c = this.children; return c[c.length - 1] || null; }
@@ -2693,9 +2829,9 @@
 
     // Queries (scoped to this subtree)
     // Element has no getElementById; only document and fragment do.
-    getElementsByTagName(t) { return __collection(__tags(this, t)); }
+    getElementsByTagName(t) { return __liveCollection(this, 'tag ' + t, () => __tags(this, t)); }
     getElementsByTagNameNS(ns, local) { return __collection(__tagsNS(this, ns, local)); }
-    getElementsByClassName(c) { return __collection(__byClass(this, c)); }
+    getElementsByClassName(c) { return __liveCollection(this, 'class ' + c, () => __byClass(this, c)); }
     querySelector(sel) {
       __needArgs(arguments.length, 1, 'querySelector', this.constructor && this.constructor.name || 'Element');
       return queryFirst(this, __checkSelector(sel, 'querySelector', this.constructor && this.constructor.name || 'Element'));
@@ -3028,10 +3164,24 @@
       for (const n of parseFragment(String(html), this)) __ptAdd.call(host, n);
     }
     get outerHTML() { return serializeNode(this); }
+    set outerHTML(html) {
+      html = __pt_ttSink('TrustedHTML', 'Element outerHTML', html, "Failed to set the 'outerHTML' property on 'Element'");
+      const p = this.__ptParent;
+      if (!p) throw __pt_mkErr(globalThis.DOMException || Error, "Failed to set the 'outerHTML' property on 'Element': This element has no parent node.", 'NoModificationAllowedError');
+      if (p.__ptType === 9) throw __pt_mkErr(globalThis.DOMException || Error, "Failed to set the 'outerHTML' property on 'Element': This element's parent is of type '#document', which is not an element node.", 'NoModificationAllowedError');
+      const ctx = p.__ptType === ELEMENT_NODE ? p : null;
+      for (const n of parseFragment(String(html), ctx || this.__ptDoc || globalThis.document)) __ptInsert.call(p, n, this);
+      __ptDrop.call(p, this);
+    }
     // Rendered text (hidden subtrees excluded, whitespace collapsed) — an
     // approximation of `innerText` good enough for tools that read it.
     get innerText() { return __innerText(this); }
-    set innerText(v) { if (this.__ptLocal === 'script') v = __pt_ttSink('TrustedScript', 'HTMLScriptElement innerText', v, "Failed to set the 'innerText' property on 'HTMLScriptElement'"); __csp.ttSkip = true; try { this.textContent = String(v); } finally { __csp.ttSkip = false; } }
+    set innerText(v) { if (this.__ptLocal === 'script') v = __pt_ttSink('TrustedScript', 'HTMLScriptElement innerText', v, "Failed to set the 'innerText' property on 'HTMLScriptElement'"); __csp.ttSkip = true; try {
+      const lines = __s_split(__s_replace(String(v), /\r\n?/g, '\n'), '\n');
+      if (lines.length < 2 || this.__ptLocal === 'script' || this.__ptLocal === 'style' || this.__ptLocal === 'textarea') { this.textContent = String(v); return; }
+      this.textContent = lines[0];
+      for (let i = 1; i < lines.length; i++) { __ptAdd.call(this, this.__ptDoc.createElement('br')); if (lines[i]) __ptAdd.call(this, this.__ptDoc.createTextNode(lines[i])); }
+    } finally { __csp.ttSkip = false; } }
     get outerText() { return __innerText(this); }
     insertAdjacentHTML(pos, html) {
       __needArgs(arguments.length, 2, 'insertAdjacentHTML', 'Element');
@@ -3163,6 +3313,11 @@
     // Form-field value (reflects the `value` attribute until edited). Generic so
     // input/textarea typing works; harmless on other elements.
     get value() {
+      if (this.__ptLocal === 'input') {
+        const own = this.__ptValue !== undefined ? this.__ptValue : __ptGetL(this, 'value');
+        const kind = __inputType(this);
+        if (own != null || kind === 'range' || kind === 'color') return __inputClean(this, kind, own);
+      }
       if (this.__ptValue !== undefined) return this.__ptValue;
       const v = __ptGetL(this, 'value');
       if (v != null) return v;
@@ -3281,8 +3436,17 @@
       return false;
     }
     click() {
-      const ok = this.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
-      if (ok) __ptActivate(this);
+      if (__isDisabled(this)) return;
+      const kind = this.__ptLocal === 'input' ? __inputType(this) : '';
+      const box = kind === 'checkbox' || kind === 'radio' ? this : null, was = box && box.checked;
+      if (box) box.checked = kind === 'radio' ? true : !was;
+      const ok = __ptSend(this, new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: globalThis }));
+      if (!box) { if (ok) __ptActivate(this); return; }
+      if (!ok) box.checked = was;
+      else if (box.checked !== was && box.isConnected) {
+        __ptSend(box, __ptTrust(new Event('input', { bubbles: true, composed: true })));
+        __ptSend(box, __ptTrust(new Event('change', { bubbles: true })));
+      }
     }
 
     __ptShallowClone() {
@@ -3336,7 +3500,7 @@
     }
     // The document's ParentNode members are its own: `children` lives on
     // `Document.prototype` (otherwise the surface installs an empty stub).
-    get children() { return __collection(this.__ptKids.filter((n) => n.__ptType === ELEMENT_NODE)); }
+    get children() { return __childElements(this); }
     get childElementCount() { return this.__ptKids.filter((n) => n.__ptType === ELEMENT_NODE).length; }
     get firstElementChild() { return this.__ptKids.find((n) => n.__ptType === ELEMENT_NODE) || null; }
     get lastElementChild() {
@@ -3596,7 +3760,21 @@
       return __makePI(this, t, d);
     }
     createDocumentFragment() { const f = new DocumentFragment(); f.__ptDoc = this; return f; }
-    createEvent() { return new Event(''); }
+    // The old way to make an event: it is sent only after its `init…` call.
+    createEvent(type) {
+      __needArgs(arguments.length, 1, 'createEvent', 'Document');
+      const name = __EVENT_KINDS[__s_toLowerCase(String(type))], C = name && globalThis[name];
+      if (typeof C !== 'function') {
+        throw __pt_mkErr(globalThis.DOMException || Error, "Failed to execute 'createEvent' on 'Document': The provided event type ('" + type + "') is invalid.", 'NotSupportedError');
+      }
+      let e;
+      try { e = name === 'StorageEvent' || name === 'HashChangeEvent' || C.prototype instanceof Event || C === Event ? new C('') : Object.setPrototypeOf(new Event(''), C.prototype); }
+      catch (x) { e = Object.setPrototypeOf(new Event(''), C.prototype); }
+      if (!e.__ptE) e = Object.setPrototypeOf(new Event(''), C.prototype);
+      e.__ptE.uninit = true;
+      if ('view' in e.__ptE) e.__ptE.view = null;
+      return e;
+    }
     // A copy of a foreign node for this document. The Cloudflare challenge
     // puts template content into the body this way and then calls
     // `replaceChild` with the result.
@@ -3629,8 +3807,8 @@
     // Walk from the document itself: <html> is a descendant too (otherwise
     // getElementsByTagName('*') was one short and an id on <html> was not found).
     getElementById(id) { const want = String(id); return firstMatch(this, (e) => __ptGetL(e, 'id') === want); }
-    getElementsByTagName(t) { return __collection(__tags(this, t)); }
-    getElementsByClassName(c) { return __collection(__byClass(this, c)); }
+    getElementsByTagName(t) { return __liveCollection(this, 'tag ' + t, () => __tags(this, t)); }
+    getElementsByClassName(c) { return __liveCollection(this, 'class ' + c, () => __byClass(this, c)); }
     getElementsByName(n) {
       const want = String(n);
       return __staticNodeList(collect(this, (e) => e.__ptAttrs && e.__ptAttrs.get('name') === want));
@@ -3673,6 +3851,24 @@
   // Event state lives in one hidden bag (`__ptE`) exposed through prototype
   // accessors: a real `new MouseEvent('click')` reports no own properties, so
   // assigning fields to the instance would be an obvious tell.
+  const __EVENT_KINDS = {
+    beforeunloadevent: 'BeforeUnloadEvent', compositionevent: 'CompositionEvent', customevent: 'CustomEvent',
+    devicemotionevent: 'DeviceMotionEvent', deviceorientationevent: 'DeviceOrientationEvent', dragevent: 'DragEvent',
+    event: 'Event', events: 'Event', focusevent: 'FocusEvent', hashchangeevent: 'HashChangeEvent', htmlevents: 'Event',
+    keyboardevent: 'KeyboardEvent', messageevent: 'MessageEvent', mouseevent: 'MouseEvent', mouseevents: 'MouseEvent',
+    storageevent: 'StorageEvent', svgevents: 'Event', textevent: 'TextEvent', uievent: 'UIEvent', uievents: 'UIEvent',
+  };
+  // `initEvent` and its kin: nothing while the event is being sent.
+  const __evInit = (ev, args, method, iface, fields) => {
+    __needArgs(args.length, 1, method, iface);
+    const E = ev.__ptE;
+    if (E.sending) return;
+    delete E.uninit;
+    ev.__ptStop = false; ev.__ptStopImm = false;
+    E.type = String(args[0]); E.bubbles = !!args[1]; E.cancelable = !!args[2];
+    E.defaultPrevented = false; E.isTrusted = false; E.target = null;
+    if (fields) Object.assign(E, fields());
+  };
   const evtAccessors = (Ctor, names, prepare) => {
     for (const n of names) {
       // Accessor literals are born named `get x`/`set x` (no dictionary).
@@ -3707,6 +3903,7 @@
       };
       this.__ptStop = false; this.__ptStopImm = false;
     }
+    initEvent(type, bubbles, cancelable) { __evInit(this, arguments, 'initEvent', 'Event'); }
     preventDefault() { if (this.cancelable && !(this.__ptE && this.__ptE.__ptPassive)) this.__ptE.defaultPrevented = true; }
     stopPropagation() { this.__ptStop = true; }
     stopImmediatePropagation() { this.__ptStop = true; this.__ptStopImm = true; }
@@ -3764,12 +3961,32 @@
 
   evtAccessors(Event, ['type', 'bubbles', 'cancelable', 'composed', 'defaultPrevented', 'target',
     'currentTarget', 'eventPhase', 'timeStamp']);
+  for (const [n, get, set] of [
+    ['returnValue', (e) => !e.defaultPrevented, (e, v) => { if (!v) e.preventDefault(); }],
+    ['cancelBubble', (e) => !!e.__ptStop, (e, v) => { if (v) e.stopPropagation(); }],
+  ]) {
+    const d = Object.getOwnPropertyDescriptor({ get [n]() { return get(this); }, set [n](v) { set(this, v); } }, n);
+    Object.defineProperty(Event.prototype, n, { get: d.get, set: d.set, configurable: true, enumerable: false });
+  }
   // `srcElement` is the same as `target`.
   try { const g = function () { return this.__ptE.target; }; Object.defineProperty(g, 'name', { value: 'get srcElement', configurable: true }); Object.defineProperty(Event.prototype, 'srcElement', { get: g, configurable: true, enumerable: false }); } catch (e) {}
 
   class CustomEvent extends Event {
-    constructor(type, init) { super(type, init); this.__ptE.detail = (init && init.detail) || null; }
+    constructor(type, init) { super(type, init); this.__ptE.detail = init && init.detail !== undefined ? init.detail : null; }
+    initCustomEvent(type, bubbles, cancelable, detail) { __evInit(this, arguments, 'initCustomEvent', 'CustomEvent', () => ({ detail: detail === undefined ? null : detail })); }
   }
+  class ProgressEvent extends Event {
+    constructor(type, init) {
+      super(type, init); init = init || {};
+      this.__ptE.lengthComputable = !!init.lengthComputable;
+      this.__ptE.loaded = +init.loaded || 0;
+      this.__ptE.total = +init.total || 0;
+    }
+  }
+  evtAccessors(ProgressEvent, ['lengthComputable', 'loaded', 'total']);
+  globalThis.ProgressEvent = ProgressEvent;
+  // For the network layer: a real event, sent by the engine.
+  Object.defineProperty(globalThis, '__pt_send', { value: (target, type, init) => __ptSend(target, __ptTrust(init ? new ProgressEvent(type, init) : new Event(type))), configurable: true });
   evtAccessors(CustomEvent, ['detail']);
 
   // WebGL context lost/restored event: the shape-table stub failed on the
@@ -3783,12 +4000,13 @@
     constructor(type, init) {
       super(type, init); init = init || {};
       this.__ptE.detail = init.detail || 0;
-      this.__ptE.view = globalThis;
+      this.__ptE.view = init.view || null;
       // The device that produced the event: null for page-built events; engine
       // mouse input sets it (InputDeviceCapabilities, see __pt_mouse).
       this.__ptE.sourceCapabilities = init.sourceCapabilities || null;
       this.__ptE.which = init.which || 0;
     }
+    initUIEvent(type, bubbles, cancelable, view, detail) { __evInit(this, arguments, 'initUIEvent', 'UIEvent', () => ({ view: view || null, detail: detail | 0 })); }
   }
   evtAccessors(UIEvent, ['detail', 'view', 'which', 'sourceCapabilities']);
 
@@ -3821,6 +4039,14 @@
     get fromElement() { const t = this.type; return t === 'mouseover' || t === 'mouseenter' || t === 'pointerover' || t === 'pointerenter' ? this.relatedTarget : this.target; }
     get toElement() { const t = this.type; return t === 'mouseout' || t === 'mouseleave' || t === 'pointerout' || t === 'pointerleave' ? this.relatedTarget : this.target; }
     getModifierState(k) { return modifierState.call(this, k); }
+    initMouseEvent(type, bubbles, cancelable, view, detail, sx, sy, cx, cy, ctrl, alt, shift, meta, button, related) {
+      __evInit(this, arguments, 'initMouseEvent', 'MouseEvent', () => {
+        const x = cx | 0, y = cy | 0, b = button | 0;
+        return { view: view || null, detail: detail | 0, screenX: sx | 0, screenY: sy | 0, clientX: x, clientY: y, x, y, pageX: x, pageY: y,
+          rawX: x, rawY: y, whole: true, geoFor: undefined, ctrlKey: !!ctrl, altKey: !!alt, shiftKey: !!shift, metaKey: !!meta,
+          button: b, which: b + 1, relatedTarget: related || null };
+      });
+    }
   }
   // Target-relative coordinates are worked out when first read, from the exact
   // point: `offset` counts from the padding box, `layer` from the nearest
@@ -3905,6 +4131,10 @@
       });
     }
     getModifierState(k) { return modifierState.call(this, k); }
+    initKeyboardEvent(type, bubbles, cancelable, view, key, location, ctrl, alt, shift, meta) {
+      __evInit(this, arguments, 'initKeyboardEvent', 'KeyboardEvent', () => ({ view: view || null, key: key === undefined ? '' : String(key), location: location >>> 0,
+        ctrlKey: !!ctrl, altKey: !!alt, shiftKey: !!shift, metaKey: !!meta }));
+    }
   }
   evtAccessors(KeyboardEvent, ['key', 'code', 'keyCode', 'which', 'charCode',
     'location', 'repeat', 'isComposing'].concat(MODS));
@@ -3935,6 +4165,10 @@
       this.__ptE.source = init.source || null;
       this.__ptE.ports = init.ports || [];
       this.__ptE.userActivation = null;
+    }
+    initMessageEvent(type, bubbles, cancelable, data, origin, lastEventId, source, ports) {
+      __evInit(this, arguments, 'initMessageEvent', 'MessageEvent', () => ({ data: data === undefined ? null : data, origin: origin === undefined ? '' : String(origin),
+        lastEventId: lastEventId === undefined ? '' : String(lastEventId), source: source || null, ports: ports || [] }));
     }
   }
   evtAccessors(MessageEvent, ['data', 'origin', 'lastEventId', 'source', 'ports', 'userActivation']);
@@ -5958,15 +6192,29 @@
     return list;
   }
 
+  // One live DOMStringMap per element.
   function makeDataset(el) {
-    const target = {};
-    for (const k of el.getAttributeNames()) if (__s_startsWith(k, 'data-'))
-      target[camel(__s_slice(k, 5))] = __ptGetA(el, k);
-    return __ptProxy(target, {
-      get: (t, p) => __ptGetA(el, 'data-' + dash(String(p))) ?? undefined,
-      set: (t, p, v) => { __ptSetA(el, 'data-' + dash(String(p)), v); return true; },
-      has: (t, p) => __ptHasA(el, 'data-' + dash(String(p))),
+    if (el.__ptDataset) return el.__ptDataset;
+    const M = globalThis.DOMStringMap, target = Object.create(M && M.prototype ? M.prototype : Object.prototype);
+    const attr = (p) => 'data-' + dash(p);
+    const names = () => el.getAttributeNames().filter((k) => __s_startsWith(k, 'data-') && !/[A-Z]/.test(k)).map((k) => camel(__s_slice(k, 5)));
+    const own = (p) => typeof p === 'string' && !/-[a-z]/.test(p) && __ptHasA(el, attr(p));
+    const map = __ptProxy(target, {
+      get: (t, p, r) => (own(p) ? __ptGetA(el, attr(p)) : Reflect.get(t, p, r)),
+      set: (t, p, v) => {
+        if (typeof p !== 'string') return Reflect.set(t, p, v);
+        if (/-[a-z]/.test(p)) throw __pt_mkErr(globalThis.DOMException || Error, "Failed to set a named property '" + p + "' on 'DOMStringMap': '" + p + "' is not a valid property name.", 'SyntaxError');
+        __ptSetA(el, attr(p), String(v));
+        return true;
+      },
+      has: (t, p) => own(p) || Reflect.has(t, p),
+      deleteProperty: (t, p) => { if (own(p)) { __ptDelA(el, attr(p)); return true; } return Reflect.deleteProperty(t, p); },
+      ownKeys: (t) => names().concat(Reflect.ownKeys(t)),
+      getOwnPropertyDescriptor: (t, p) => (own(p) ? { value: __ptGetA(el, attr(p)), writable: true, enumerable: true, configurable: true } : Reflect.getOwnPropertyDescriptor(t, p)),
+      defineProperty: (t, p, d) => { if (typeof p !== 'string') return Reflect.defineProperty(t, p, d); __ptSetA(el, attr(p), String(d.value)); return true; },
     });
+    Object.defineProperty(el, '__ptDataset', { value: map, enumerable: false, writable: true });
+    return map;
   }
   const camel = (s) => __s_replace(s, /-([a-z])/g, (_, c) => __s_toUpperCase(c));
   const dash = (s) => __s_replace(s, /[A-Z]/g, (c) => '-' + __s_toLowerCase(c));
@@ -6785,6 +7033,37 @@
   const __FORM_CTL = new Set(['button', 'input', 'select', 'textarea', 'optgroup', 'option', 'fieldset']);
   const __TEXTISH = /^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number)$/;
   const __inputType = (e) => __s_toLowerCase(String(__ptGetL(e, 'type') || 'text'));
+  // HTML's value sanitization for each input type.
+  const __inputClean = (el, kind, v) => {
+    v = v == null ? '' : String(v);
+    const num = (x) => (x != null && /^-?(\d+(\.\d+)?|\.\d+)([eE][-+]?\d+)?$/.test(x) ? parseFloat(x) : null);
+    switch (kind) {
+      case 'range': {
+        const lo = num(__ptGetL(el, 'min')) ?? 0, hi = num(__ptGetL(el, 'max')) ?? 100, stepAttr = __ptGetL(el, 'step');
+        let x = num(v);
+        if (x == null) x = hi < lo ? lo : lo + (hi - lo) / 2;
+        if (x > hi) x = hi;
+        if (x < lo) x = lo;
+        if (__s_toLowerCase(String(stepAttr)) !== 'any') {
+          const step = num(stepAttr) > 0 ? num(stepAttr) : 1;
+          let k = Math.round((x - lo) / step);
+          if (lo + k * step > hi && k > 0) k--;
+          x = parseFloat((lo + k * step).toPrecision(12));
+        }
+        return String(x);
+      }
+      case 'number': return num(v) == null ? '' : v;
+      case 'color': return /^#[0-9a-f]{6}$/i.test(v) ? __s_toLowerCase(v) : '#000000';
+      case 'date': return /^\d{4,}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(v) ? v : '';
+      case 'month': return /^\d{4,}-(0[1-9]|1[0-2])$/.test(v) ? v : '';
+      case 'week': return /^\d{4,}-W(0[1-9]|[1-4]\d|5[0-3])$/.test(v) ? v : '';
+      case 'time': return /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,3})?)?$/.test(v) ? v : '';
+      case 'datetime-local': return /^\d{4,}-\d\d-\d\d[T ]([01]\d|2[0-3]):[0-5]\d(:[0-5]\d(\.\d{1,3})?)?$/.test(v) ? __s_replace(v, ' ', 'T') : '';
+      case 'email': case 'url': return __s_trim(__s_replace(v, /[\r\n]/g, ''));
+      case 'text': case 'search': case 'tel': case 'password': return __s_replace(v, /[\r\n]/g, '');
+      default: return v;
+    }
+  };
   const __isDisabled = (e) => {
     if (!__FORM_CTL.has(e.__ptLocal)) return false;
     if (__ptHasA(e, 'disabled')) return true;
@@ -7492,10 +7771,23 @@
   // ---- build DOM from the Rust-parsed tree ----------------------------------
   // `<template>` keeps its parsed content in a separate DocumentFragment,
   // `t.content`. The Cloudflare challenge builds nodes through templates.
+  // Template contents belong to a document of their own, without a window: one
+  // per document, its own for nested templates.
+  function __inertDoc(doc) {
+    if (!doc || doc.__ptInertDoc) return (doc && doc.__ptInertDoc) || globalThis.document;
+    const d = new Document();
+    if (doc.contentType !== 'text/html') d.__ptContentType = doc.contentType;
+    try { if (Object.getPrototypeOf(doc) === globalThis.HTMLDocument.prototype) Object.setPrototypeOf(d, globalThis.HTMLDocument.prototype); } catch (e) {}
+    d.__ptReady = 'complete';
+    Object.defineProperty(d, '__ptInertDoc', { value: d });
+    Object.defineProperty(doc, '__ptInertDoc', { value: d });
+    return d;
+  }
   function __templateContent(el) {
     let f = el.__ptContent;
     if (!f) {
-      f = (el.ownerDocument || globalThis.document).createDocumentFragment();
+      f = __inertDoc(el.__ptDoc || globalThis.document).createDocumentFragment();
+      Object.defineProperty(f, '__ptTplHost', { value: el });
       Object.defineProperty(el, '__ptContent', { value: f, writable: true, enumerable: false });
     }
     return f;
@@ -11033,7 +11325,8 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     if (!port) return;
     let data = raw;
     try { data = globalThis.__pt_cloneRevive ? __pt_cloneRevive(raw) : raw; } catch (e) {}
-    const ev = { type: 'message', data, origin: '', lastEventId: '', source: null, ports: [], isTrusted: true, target: port, currentTarget: port };
+    const ev = __ptTrust(new MessageEvent('message', { data }));
+    ev.__ptE.target = ev.__ptE.currentTarget = port;
     setTimeout(() => {
       const st = port.__pt;
       if (!st.started) { st.queue.push(ev); return; }
@@ -11242,7 +11535,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     st.ready = true;
     st.sameOrigin = !!(globalThis.location && origin === location.origin);
     for (const op of st.pending.splice(0)) __pushFrameOp(op);
-    const ev = { type: 'load', target: st.el, currentTarget: st.el, isTrusted: true };
+    const ev = __ptTrust(new Event('load'));
     try { st.el.dispatchEvent && st.el.dispatchEvent(ev); } catch (e) {}
     try { st.el.__ptReleaseLoad(); } catch (e) {}
   };
@@ -11251,7 +11544,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     const st = __frames.get(id);
     if (!st) return;
     __frames.delete(id);
-    const ev = { type: 'error', target: st.el, currentTarget: st.el, isTrusted: true };
+    const ev = __ptTrust(new Event('error'));
     try { st.el.dispatchEvent && st.el.dispatchEvent(ev); } catch (e) {}
     try { st.el.__ptReleaseLoad(); } catch (e) {}
   };
@@ -11264,10 +11557,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     const source = fromFrameId
       ? ((__frames.get(fromFrameId) || {}).win || (globalThis.__pt_siblingWindow ? __pt_siblingWindow(fromFrameId) : null) || null)
       : (globalThis.parent === globalThis ? null : globalThis.parent);
-    const ev = {
-      type: 'message', data, origin: String(origin || ''), lastEventId: '',
-      source, ports: Object.freeze(__receivePorts(portIds)), isTrusted: true, target: globalThis, currentTarget: globalThis,
-    };
+    const ev = __ptTrust(new MessageEvent('message', { data, origin: String(origin || ''), source, ports: Object.freeze(__receivePorts(portIds)) }));
     try { globalThis.dispatchEvent && globalThis.dispatchEvent(ev); } catch (e) {}
   };
 
@@ -11417,15 +11707,18 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     previousNode() {
       let node = this.__ptCur;
       while (node && node !== this.__ptRoot) {
-        let prev = node.previousSibling;
-        if (prev) {
-          while (prev.__ptKids && prev.__ptKids.length) prev = prev.__ptKids[prev.__ptKids.length - 1];
+        let prev;
+        while ((prev = node.previousSibling)) {
           node = prev;
-        } else {
-          node = node.__ptParent;
-          if (!node || node === this.__ptRoot) return null;
+          let v = __ptVerdict(this, node);
+          while (v !== FILTER_REJECT && node.__ptKids && node.__ptKids.length) {
+            node = node.__ptKids[node.__ptKids.length - 1];
+            v = __ptVerdict(this, node);
+          }
+          if (v === FILTER_ACCEPT) { this.__ptCur = node; return node; }
         }
-        if (__ptVerdict(this, node) === FILTER_ACCEPT) { this.__ptCur = node; return node; }
+        node = node.__ptParent;
+        if (node && __ptVerdict(this, node) === FILTER_ACCEPT) { this.__ptCur = node; return node; }
       }
       return null;
     }
@@ -11458,6 +11751,28 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     }
   }
 
+  const __ptPreceding = (node, root) => {
+    if (node === root) return null;
+    let prev = node.previousSibling;
+    if (!prev) return node.__ptParent;
+    while (prev.__ptKids && prev.__ptKids.length) prev = prev.__ptKids[prev.__ptKids.length - 1];
+    return prev;
+  };
+  // The iterator stands before or after its reference node; turning round
+  // gives the same node again. It moves only when a node is accepted.
+  const __iterate = (it, forward) => {
+    let node = it.__ptRef, before = it.__ptBefore;
+    for (;;) {
+      if (forward ? before : !before) before = !forward;
+      else {
+        node = forward ? __ptFollowing(node, it.__ptRoot, false) : __ptPreceding(node, it.__ptRoot);
+        if (!node) return null;
+      }
+      if (__ptVerdict(it, node) === FILTER_ACCEPT) break;
+    }
+    it.__ptRef = node; it.__ptBefore = before;
+    return node;
+  };
   class NodeIterator {
     constructor(root, whatToShow, filter) {
       this.__ptRoot = root;
@@ -11465,32 +11780,155 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       this.__ptFilter = filter || null;
       this.__ptRef = root;
       this.__ptBefore = true;
+      __iterators.push(new WeakRef(this));
     }
     get root() { return this.__ptRoot; }
     get whatToShow() { return this.__ptShow; }
     get filter() { return this.__ptFilter; }
     get referenceNode() { return this.__ptRef; }
     get pointerBeforeReferenceNode() { return this.__ptBefore; }
-    nextNode() {
-      let node = this.__ptRef;
-      if (this.__ptBefore) { this.__ptBefore = false; }
-      else { node = __ptFollowing(node, this.__ptRoot, false); }
-      while (node) {
-        if (__ptVerdict(this, node) === FILTER_ACCEPT) { this.__ptRef = node; return node; }
-        node = __ptFollowing(node, this.__ptRoot, false);
-      }
-      return null;
-    }
-    previousNode() { return null; }
+    nextNode() { return __iterate(this, true); }
+    previousNode() { return __iterate(this, false); }
     detach() {}
   }
 
+  const __attrMake = (doc, name, info) => {
+    const a = __attr(null, name, '');
+    if (info) Object.defineProperty(a, '__ptAttrInfo', { value: info });
+    Object.defineProperty(a, '__ptDoc', { value: doc, writable: true });
+    return a;
+  };
+  const __attrBad = (method, name) => __pt_mkErr(globalThis.DOMException || Error, "Failed to execute '" + method + "' on 'Document': The localName provided ('" + name + "') contains an invalid character.", 'InvalidCharacterError');
+  Document.prototype.createAttribute = function (name) {
+    __needArgs(arguments.length, 1, 'createAttribute', 'Document');
+    const n = String(name);
+    if (n === '' || /[\t\n\f\r \/>=\0]/.test(n)) throw __attrBad('createAttribute', n);
+    return __attrMake(this, this.contentType === 'text/html' ? __s_toLowerCase(n) : n, null);
+  };
+  Document.prototype.createAttributeNS = function (ns, name) {
+    __needArgs(arguments.length, 2, 'createAttributeNS', 'Document');
+    const n = String(name), at = __s_indexOf(n, ':');
+    if (n === '' || /[\t\n\f\r \/>=\0]/.test(n)) throw __attrBad('createAttributeNS', n);
+    return __attrMake(this, n, ns ? [String(ns), at > 0 ? __s_slice(n, 0, at) : null, __s_slice(n, at + 1)] : null);
+  };
   Document.prototype.createTreeWalker = function (root, whatToShow, filter) {
     return new TreeWalker(root || this, whatToShow, filter);
+  };
+  Document.prototype.createCDATASection = function (data) {
+    __needArgs(arguments.length, 1, 'createCDATASection', 'Document');
+    if (this.contentType === 'text/html') {
+      throw __pt_mkErr(globalThis.DOMException || Error, "Failed to execute 'createCDATASection' on 'Document': This operation is not supported for HTML documents.", 'NotSupportedError');
+    }
+    const n = new Text(String(data));
+    n.__ptDoc = this;
+    try { Object.setPrototypeOf(n, globalThis.CDATASection.prototype); n.__ptType = 4; } catch (e) {}
+    return n;
   };
   Document.prototype.createNodeIterator = function (root, whatToShow, filter) {
     return new NodeIterator(root || this, whatToShow, filter);
   };
+  // Drag data. A page builds one with `new DataTransfer()` for paste and drop
+  // tests and for file inputs.
+  const __dt = new WeakMap();
+  const __dtType = (t) => { const k = __s_toLowerCase(String(t)); return k === 'text' ? 'text/plain' : k === 'url' ? 'text/uri-list' : k; };
+  const __dtSync = (st) => {
+    const l = st.items;
+    if (l) {
+      const prev = l.__ptLen | 0;
+      for (let i = 0; i < st.data.length; i++) l[i] = st.data[i].item;
+      for (let i = st.data.length; i < prev; i++) delete l[i];
+      Object.defineProperty(l, '__ptLen', { value: st.data.length, enumerable: false, configurable: true });
+    }
+    st.types = null;
+    st.files = null;
+  };
+  const __dtEntry = (type, value, file) => {
+    const e = { type, value, file, item: Object.create(DataTransferItem.prototype) };
+    __dt.set(e.item, e);
+    return e;
+  };
+  class DataTransferItem {
+    get kind() { return __dt.get(this).file ? 'file' : 'string'; }
+    get type() { return __dt.get(this).type; }
+    getAsString(cb) { const e = __dt.get(this); if (typeof cb === 'function' && !e.file) setTimeout(() => cb(e.value), 0); }
+    getAsFile() { return __dt.get(this).file || null; }
+  }
+  class DataTransferItemList {
+    get length() { return this.__ptLen | 0; }
+    add(data, type) {
+      const st = __dt.get(this), file = globalThis.File && data instanceof File ? data : null;
+      __needArgs(arguments.length, file ? 1 : 2, 'add', 'DataTransferItemList');
+      const kind = file ? __s_toLowerCase(file.type) : __dtType(type);
+      if (!file && st.data.some((e) => !e.file && e.type === kind)) {
+        throw __pt_mkErr(globalThis.DOMException || Error, "Failed to execute 'add' on 'DataTransferItemList': An item already exists for type '" + kind + "'.", 'NotSupportedError');
+      }
+      const e = __dtEntry(kind, file ? null : String(data), file);
+      st.data.push(e);
+      __dtSync(st);
+      return e.item;
+    }
+    remove(i) { const st = __dt.get(this); if (i >= 0 && i < st.data.length) { st.data.splice(i, 1); __dtSync(st); } }
+    clear() { const st = __dt.get(this); st.data.length = 0; __dtSync(st); }
+  }
+  Object.defineProperty(DataTransferItemList.prototype, Symbol.iterator, { value: Array.prototype.values, writable: true, enumerable: false, configurable: true });
+  class DataTransfer {
+    constructor() {
+      const st = { data: [], items: Object.create(DataTransferItemList.prototype), types: null, files: null, drop: 'none', allowed: 'none' };
+      __dt.set(this, st);
+      __dt.set(st.items, st);
+    }
+    get dropEffect() { return __dt.get(this).drop; }
+    set dropEffect(v) { if (/^(none|copy|link|move)$/.test(String(v))) __dt.get(this).drop = String(v); }
+    get effectAllowed() { return __dt.get(this).allowed; }
+    set effectAllowed(v) { if (/^(none|copy|copyLink|copyMove|link|linkMove|move|all|uninitialized)$/.test(String(v))) __dt.get(this).allowed = String(v); }
+    get items() { return __dt.get(this).items; }
+    get types() {
+      const st = __dt.get(this);
+      if (!st.types) {
+        const t = st.data.filter((e) => !e.file).map((e) => e.type);
+        if (st.data.some((e) => e.file)) t.push('Files');
+        st.types = Object.freeze(t);
+      }
+      return st.types;
+    }
+    get files() {
+      const st = __dt.get(this);
+      if (!st.files) {
+        const F = globalThis.FileList, l = Object.create(F && F.prototype ? F.prototype : Object.prototype);
+        const files = st.data.filter((e) => e.file).map((e) => e.file);
+        for (let i = 0; i < files.length; i++) l[i] = files[i];
+        Object.defineProperty(l, 'length', { value: files.length, enumerable: false });
+        Object.defineProperty(l, 'item', { value: globalThis.__pt_native ? __pt_native({ item(i) { return files[i] || null; } }.item) : (i) => files[i] || null, enumerable: false });
+        st.files = l;
+      }
+      return st.files;
+    }
+    setDragImage() { __needArgs(arguments.length, 3, 'setDragImage', 'DataTransfer'); }
+    getData(type) {
+      __needArgs(arguments.length, 1, 'getData', 'DataTransfer');
+      const k = __dtType(type), e = __dt.get(this).data.find((x) => !x.file && x.type === k);
+      if (!e) return '';
+      if (__s_toLowerCase(String(type)) === 'url') return __s_split(e.value, /\r?\n/).find((l) => l && l[0] !== '#') || '';
+      return e.value;
+    }
+    setData(type, value) {
+      __needArgs(arguments.length, 2, 'setData', 'DataTransfer');
+      const st = __dt.get(this), k = __dtType(type), at = st.data.findIndex((x) => !x.file && x.type === k);
+      const e = __dtEntry(k, String(value), null);
+      if (at >= 0) st.data.splice(at, 1);
+      st.data.push(e);
+      __dtSync(st);
+    }
+    clearData(type) {
+      const st = __dt.get(this);
+      if (type === undefined) st.data = st.data.filter((e) => e.file);
+      else { const k = __dtType(type); st.data = st.data.filter((e) => e.file || e.type !== k); }
+      __dtSync(st);
+    }
+  }
+  globalThis.DataTransfer = DataTransfer;
+  globalThis.DataTransferItem = DataTransferItem;
+  globalThis.DataTransferItemList = DataTransferItemList;
   globalThis.NodeFilter = NodeFilter;
   globalThis.TreeWalker = TreeWalker;
   globalThis.NodeIterator = NodeIterator;
@@ -17429,11 +17867,17 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
   /// Rect list: Chrome returns a `DOMRectList`, not an array, and pages read
   /// the name.
   function __ptRectList(items) {
-    const list = __s_slice(items);
-    list.item = function item(i) { return this[i] || null; };
-    try { Object.defineProperty(list, Symbol.toStringTag, { value: 'DOMRectList', configurable: true }); } catch (e) {}
+    const list = Object.create(__link('DOMRectList', __rectListProto));
+    for (let i = 0; i < items.length; i++) list[i] = items[i];
+    Object.defineProperty(list, '__ptLen', { value: items.length, enumerable: false });
     return list;
   }
+  const __rectListProto = {
+    get [Symbol.toStringTag]() { return 'DOMRectList'; },
+    get length() { return this.__ptLen | 0; },
+    item(i) { __needArgs(arguments.length, 1, 'item', 'DOMRectList'); return this[i] || null; },
+  };
+  Object.defineProperty(__rectListProto, Symbol.iterator, { value: Array.prototype.values, writable: true, enumerable: false, configurable: true });
 
   // Rects and text metrics are named objects, not literals:
   // `Object.prototype.toString.call(el.getBoundingClientRect())` must be

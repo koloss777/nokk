@@ -14878,6 +14878,44 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
         );
     }
 
+    /// DOM behaviour Cloudflare's widget probes one line at a time (its answers in
+    /// Chrome 151 are all "yes").
+    #[tokio::test]
+    async fn dom_probes_answer_as_in_chrome() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", "<!doctype html><body></body>").await.unwrap();
+        let out = ctx
+            .evaluate(
+                r#"(() => {
+                  const out = [], E = (t) => document.createElement(t), name = (f) => { try { f(); return 'no'; } catch (e) { return e.name; } };
+                  const d = E('div'); d.append(E('p'));
+                  const it = document.createNodeIterator(d, 1);
+                  out.push([1, 1, 1, 0, 0, 0].map((n) => { const x = n ? it.nextNode() : it.previousNode(); return x ? x.tagName : '-'; }).join(''));
+                  out.push(name(() => document.createCDATASection('a')));
+                  d.className = 'a b c'; d.classList.replace('a', 'c'); out.push(d.className);
+                  const t = E('template'); out.push(t.content.ownerDocument !== document, name(() => t.content.appendChild(t)));
+                  const dt = new DataTransfer(); dt.setData('x', 'a'); dt.setData('X', 'b'); out.push(dt.types.join() + dt.getData('x'));
+                  out.push(name(() => d.dispatchEvent(document.createEvent('Event'))), document.createEvent('MouseEvents').constructor.name);
+                  const l = d.getElementsByTagName('b'); d.append(E('b')); out.push(l.length, d.children === d.children);
+                  out.push(d.toggleAttribute('hidden'), d.getClientRects().constructor.name);
+                  const a = document.createAttribute('q'); d.setAttributeNode(a); out.push(a.ownerElement === d, name(() => E('i').setAttributeNode(a)));
+                  const r = E('input'); r.type = 'range'; out.push(r.value);
+                  const c = E('input'); c.type = 'checkbox'; c.click(); out.push(c.checked);
+                  return out.join('|');
+                })()"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            Value::String(
+                "DIVP-PDIV-|NotSupportedError|c b|true|HierarchyRequestError|xb|InvalidStateError|MouseEvent|1|true|true|DOMRectList|true|InUseAttributeError|50|true".into()
+            )
+        );
+    }
+
     /// Replaced builtins of the page do not run when the engine works.
     #[tokio::test]
     async fn the_engine_keeps_its_own_math_and_maps() {
