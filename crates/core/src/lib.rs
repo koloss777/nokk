@@ -14933,6 +14933,96 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
         );
     }
 
+    /// `[PutForwards]` attributes: assigning a string to `el.style`, `classList`
+    /// and the like writes through to the object the attribute returns.
+    #[tokio::test]
+    async fn assignments_forward_to_the_object_behind_the_attribute() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", "<!doctype html><style>p { top: 0 }</style><body></body>").await.unwrap();
+        let out = ctx
+            .evaluate(
+                r#"(() => {
+                  const mk = (tag, prop, v) => {
+                    const e = tag === 'svg:a' ? document.createElementNS('http://www.w3.org/2000/svg', 'a') : document.createElement(tag);
+                    e[prop] = v;
+                    return e.outerHTML.replace(/<\/.*/, '') + (e[prop] === e[prop]);
+                  };
+                  const hidden = (put) => { const f = document.createElement('iframe'); put(f); return f.contentWindow.innerWidth; };
+                  const rule = document.styleSheets[0].cssRules[0];
+                  rule.style = 'left: 1px';
+                  return [mk('div', 'style', 'color: red'), mk('svg:a', 'style', 'color: red'), mk('div', 'classList', 'a b'), mk('div', 'part', 'p'),
+                    mk('a', 'relList', 'x'), mk('area', 'relList', 'x'), mk('svg:a', 'relList', 'x'), mk('link', 'sizes', '1x1'), mk('script', 'blocking', 'render'),
+                    mk('output', 'htmlFor', 'q w'), mk('iframe', 'sandbox', 'allow-forms'), rule.cssText,
+                    hidden((f) => { f.style = 'display: none'; document.body.appendChild(f); }), hidden((f) => document.head.appendChild(f)), hidden((f) => document.body.appendChild(f)),
+                    document.createElement('link').relList.supports('PRELOAD'), document.createElement('a').relList.supports('preload')].join('\n');
+                })()"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out.as_str().unwrap().split('\n').collect::<Vec<_>>(),
+            [
+                "<div style=\"color: red\">true", "<a style=\"color: red\">true", "<div class=\"a b\">true", "<div part=\"p\">true",
+                "<a rel=\"x\">true", "<area rel=\"x\">true", "<a rel=\"x\">true", "<link sizes=\"1x1\">true", "<script blocking=\"render\">true",
+                "<output for=\"q w\">true", "<iframe sandbox=\"allow-forms\">true", "p { left: 1px; }",
+                "0", "0", "300", "true", "false",
+            ]
+        );
+    }
+
+    /// `Range` and `Selection` keep real boundaries: text, live updates, word
+    /// moves, and the editing commands built on them.
+    #[tokio::test]
+    async fn ranges_selection_and_editing_commands_work() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", "<!doctype html><body><div id=a contenteditable>abc def</div><p id=p>one <b>two</b> three</p></body>").await.unwrap();
+        let out = ctx
+            .evaluate(
+                r#"(() => {
+                  const a = document.getElementById('a'), p = document.getElementById('p'), s = getSelection(), x = a.firstChild, o = [];
+                  const html = (n) => { const d = document.createElement('div'); d.append(n); return d.innerHTML; };
+                  s.collapse(x, 0); s.modify('move', 'forward', 'word');
+                  o.push([s.focusNode === x, s.focusOffset, s.type, s.rangeCount].join());
+                  s.modify('extend', 'forward', 'word');
+                  o.push(s.toString() + '|' + s.direction);
+                  s.setBaseAndExtent(x, 3, x, 0);
+                  o.push([s.direction, document.queryCommandState('bold'), document.execCommand('bold'), document.queryCommandState('bold'), a.innerHTML].join());
+                  s.selectAllChildren(a);
+                  o.push([document.queryCommandState('bold'), document.queryCommandIndeterm('bold')].join());
+                  const r = new Range();
+                  o.push([r.startContainer === document, r instanceof Range, r instanceof AbstractRange].join());
+                  r.setStart(p.firstChild, 1); r.setEnd(p.children[0].firstChild, 2);
+                  o.push(r + '|' + html(r.cloneContents()) + '|' + (r.commonAncestorContainer === p));
+                  p.firstChild.insertData(0, 'xx');
+                  o.push(r.startOffset + '|' + html(r.extractContents()) + '|' + p.innerHTML + '|' + r.collapsed);
+                  r.selectNode(p); a.remove();
+                  o.push([r.startOffset, r.endOffset].join());
+                  try { r.setStart(p.firstChild, 99); } catch (e) { o.push(e.name + ': ' + e.message); }
+                  return o.join('\n');
+                })()"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out.as_str().unwrap().split('\n').collect::<Vec<_>>(),
+            [
+                "true,3,Caret,1",
+                " def|forward",
+                "backward,false,true,true,<b>abc</b> def",
+                "false,true",
+                "true,true,true",
+                "ne tw|ne <b>tw</b>|true",
+                "3|ne <b>tw</b>|xxo<b>o</b> three|true",
+                "0,1",
+                "IndexSizeError: Failed to execute 'setStart' on 'Range': The offset 99 is larger than the node's length (3).",
+            ]
+        );
+    }
+
     /// An error from `dataset` belongs to the window whose script touched it, not
     /// to the element's: a frame's `Reflect.set` throws the frame's DOMException.
     #[tokio::test]

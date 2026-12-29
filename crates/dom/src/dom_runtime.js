@@ -317,6 +317,24 @@
   }, configurable: true, enumerable: false });
   // Live NodeIterators: one whose reference node leaves the tree moves to what
   // stands next to the removed subtree.
+  // Live ranges, weakly: [start node, offset, end node, offset] per range.
+  let __rgLive = [];
+  const __rgEach = (fn) => { for (const w of __rgLive) { const r = w.deref(), b = r && __rgOf.get(r); if (b) { fn(b, 0); fn(b, 2); } } };
+  // Move the boundaries over a child list change, as the DOM standard says.
+  const __rangesFollow = (rec) => {
+    const t = rec.target, gone = rec.removedNodes, added = rec.addedNodes;
+    if (gone.length) {
+      const i = rec.previousSibling ? __s_indexOf(t.__ptKids, rec.previousSibling) + 1 : 0;
+      __rgEach((b, k) => {
+        for (let n = b[k]; n; n = n.__ptParent) if (__s_includes(gone, n)) { b[k] = t; b[k + 1] = i; return; }
+        if (b[k] === t && b[k + 1] > i) b[k + 1] = Math.max(i, b[k + 1] - gone.length);
+      });
+    }
+    if (added.length) {
+      const i = __s_indexOf(t.__ptKids, added[0]);
+      __rgEach((b, k) => { if (b[k] === t && b[k + 1] > i) b[k + 1] += added.length; });
+    }
+  };
   let __iterators = [];
   const __iteratorsLeave = (gone) => {
     __iterators = __iterators.filter((w) => {
@@ -803,13 +821,13 @@
   };
   // No attribute is made for an empty list.
   const __tokenWrite = (list, tokens) => {
-    if (!tokens.length && __ptGetL(list.__ptEl, 'class') == null) return;
-    __ptSetA(list.__ptEl, 'class', tokens.join(' '));
+    if (!tokens.length && __ptGetL(list.__ptEl, list.__ptName) == null) return;
+    __ptSetA(list.__ptEl, list.__ptName, tokens.join(' '));
   };
   const __tokenListProto = {
     get [Symbol.toStringTag]() { return 'DOMTokenList'; },
-    get value() { return __ptGetL(this.__ptEl, 'class') || ''; },
-    set value(v) { __ptSetA(this.__ptEl, 'class', String(v)); },
+    get value() { return __ptGetL(this.__ptEl, this.__ptName) || ''; },
+    set value(v) { __ptSetA(this.__ptEl, this.__ptName, String(v)); },
     // Indices follow the attribute: an array iterator reads `length` at
     // each step.
     get length() { return __tokenFill(this).length; },
@@ -841,14 +859,17 @@
       for (const x of t) { if (x !== a && x !== b) out.push(x); else if (!done) { out.push(b); done = true; } }
       __tokenWrite(this, out);
       return true; },
-    supports() { throw __pt_mkErr(TypeError, "Failed to execute 'supports' on 'DOMTokenList': DOMTokenList has no supported tokens."); },
+    supports(token) { __needArgs(arguments.length, 1, 'supports', 'DOMTokenList');
+      const known = __tokensKnown(this.__ptEl, this.__ptName);
+      if (known) return __s_includes(known, __s_toLowerCase(String(token)));
+      throw __pt_mkErr(TypeError, "Failed to execute 'supports' on 'DOMTokenList': DOMTokenList has no supported tokens."); },
     toString() { return this.value; },
   };
   __arrayIterable(__tokenListProto);
   // Refilled only when the attribute changed since the last fill.
   const __tokenSeen = new WeakMap();
   function __tokenFill(list) {
-    const raw = __ptGetL(list.__ptEl, 'class') || '';
+    const raw = __ptGetL(list.__ptEl, list.__ptName) || '';
     const seen = __tokenSeen.get(list);
     if (seen && seen.raw === raw) return seen.t;
     const t = list.__ptTokens(), prev = seen ? seen.t.length : 0;
@@ -857,16 +878,30 @@
     __tokenSeen.set(list, { raw, t });
     return t;
   }
-  function __tokenList(el) {
+  // Tokens `supports()` knows, by attribute (Chromium's own lists).
+  const __REL_LINK = ['preload', 'preconnect', 'dns-prefetch', 'stylesheet', 'icon', 'alternate', 'prefetch', 'prerender', 'next', 'manifest', 'apple-touch-icon', 'apple-touch-icon-precomposed', 'canonical', 'modulepreload', 'allowed-alt-sxg', 'compression-dictionary'];
+  const __REL_ANCHOR = ['noreferrer', 'noopener', 'opener'];
+  const __TOKENS = {
+    sandbox: ['allow-downloads', 'allow-forms', 'allow-modals', 'allow-orientation-lock', 'allow-pointer-lock', 'allow-popups', 'allow-popups-to-escape-sandbox', 'allow-presentation', 'allow-same-origin', 'allow-scripts', 'allow-storage-access-by-user-activation', 'allow-top-navigation', 'allow-top-navigation-by-user-activation'],
+    controlslist: ['nodownload', 'nofullscreen', 'noplaybackrate', 'noremoteplayback'],
+    blocking: ['render'],
+  };
+  const __tokensKnown = (el, name) => (name === 'rel' ? (el.__ptLocal === 'link' ? __REL_LINK : __REL_ANCHOR) : __TOKENS[name]);
+  const __tokenLists = new WeakMap();   // element -> lists of attributes other than `class`
+  function __tokenList(el, name = 'class') {
     const proto = __link('DOMTokenList', __tokenListProto);
-    let list = el.__ptTokenList;
+    let rest = null;
+    if (name !== 'class' && !(rest = __tokenLists.get(el))) __tokenLists.set(el, rest = {});
+    let list = rest ? rest[name] : el.__ptTokenList;
     if (!list) {
       list = Object.create(proto);
       Object.defineProperty(list, '__ptEl', { value: el });
+      Object.defineProperty(list, '__ptName', { value: name });
       Object.defineProperty(list, '__ptTokens', {
-        value: () => [...new Set(__s_split(__ptGetL(el, 'class') || '', /[\t\n\f\r ]+/).filter(Boolean))],
+        value: () => [...new Set(__s_split(__ptGetL(el, name) || '', /[\t\n\f\r ]+/).filter(Boolean))],
       });
-      Object.defineProperty(el, '__ptTokenList', { value: list, enumerable: false, writable: true });
+      if (rest) rest[name] = list;
+      else Object.defineProperty(el, '__ptTokenList', { value: list, enumerable: false, writable: true });
     }
     // Indices are own properties, as in Chrome: `list[0]` works.
     __tokenFill(list);
@@ -1642,6 +1677,12 @@
     const old = node.__ptData;
     if (offset + count > old.length) count = old.length - offset;
     node.__ptData = __s_slice(old, 0, offset) + data + __s_slice(old, offset + count);
+    if (__rgLive.length) {
+      __rgEach((b, k) => {
+        if (b[k] !== node || b[k + 1] <= offset) return;
+        b[k + 1] = b[k + 1] <= offset + count ? offset : b[k + 1] + data.length - count;
+      });
+    }
     __mutation({ type: 'characterData', target: node, attributeName: null, attributeNamespace: null,
       oldValue: old, addedNodes: __NO_NODES, removedNodes: __NO_NODES, previousSibling: null, nextSibling: null });
     if (node.__ptType === TEXT_NODE && node.__ptParent) __markDirty(node.__ptParent);
@@ -1716,11 +1757,13 @@
       }
       const nw = new Text(__s_slice(d, off));
       nw.__ptDoc = this.__ptDoc;
+      const p = this.__ptParent, move = [];
+      if (p && __rgLive.length) __rgEach((b, k) => { if (b[k] === this && b[k + 1] > off) move.push([b, k, b[k + 1] - off]); });
       __cdReplace(this, off, d.length - off, '');
-      const p = this.__ptParent;
       if (p) {
         const kids = p.__ptKids;
         __ptInsert.call(p, nw, kids[__s_indexOf(kids, this) + 1] || null);
+        for (const [b, k, o] of move) { b[k] = nw; b[k + 1] = o; }
       }
       return nw;
     }
@@ -2154,6 +2197,8 @@
       }
       return this.__ptStyle;
     }
+    // [PutForwards]: assigning to these writes to a member of the object they return.
+    set style(v) { this.style.cssText = v; }
 
     // Attributes. Names are lowercased for HTML elements only; SVG and other
     // foreign names are case-sensitive (`viewBox`), per spec.
@@ -2303,6 +2348,9 @@
     get className() { return __ptGetL(this, 'class') || ''; }
     set className(v) { __ptSetA(this, 'class', v); }
     get classList() { return __tokenList(this); }
+    set classList(v) { this.classList.value = v; }
+    get part() { return __tokenList(this, 'part'); }
+    set part(v) { this.part.value = v; }
     get dataset() { return makeDataset(this); }
 
     // URL-valued attributes reflect as *absolute* URLs, exactly as in a browser.
@@ -2806,8 +2854,10 @@
     }
     // A token list, not a string: `rel`, `sandbox`, `relList` are
     // `DOMTokenList`, and pages read `length` and iterate.
-    get relList() { return makeClassList(this, 'rel'); }
-    get sandbox() { return makeClassList(this, 'sandbox'); }
+    get relList() { return __tokenList(this, 'rel'); }
+    set relList(v) { this.relList.value = v; }
+    get sandbox() { return __tokenList(this, 'sandbox'); }
+    set sandbox(v) { this.sandbox.value = v; }
     get htmlFor() { return __ptGetL(this, 'for') || ''; }
     set htmlFor(v) { __ptSetA(this, 'for', v); }
 
@@ -2951,7 +3001,7 @@
         // gives such a frame's window 0x0.
         let hidden = false;
         for (let p = this; p && p.__ptType === ELEMENT_NODE; p = p.__ptParent && p.__ptParent.__ptType === 11 && p.__ptParent.__ptHost ? p.__ptParent.__ptHost : p.__ptParent) {
-          if (String((p.style && p.style.display) || '') === 'none' || __ptHasA(p, 'hidden')) { hidden = true; break; }
+          if (String((p.style && p.style.display) || '') === 'none' || __ptHasA(p, 'hidden') || p.__ptLocal === 'head') { hidden = true; break; }
         }
         // Chrome does not lay out a boxless (0x0) cross-site frame: its empty
         // frames stay unsized, innerWidth 0.
@@ -3430,6 +3480,8 @@
     // Inherited from the nearest element that says: "", "true" or
     // "plaintext-only" turn editing on, "false" off, anything else defers to
     // the parent. designMode makes the whole document editable.
+    get inert() { return __ptHasA(this, 'inert'); }
+    set inert(v) { if (v) __ptSetA(this, 'inert', ''); else __ptDelA(this, 'inert'); }
     get isContentEditable() {
       const doc = this.ownerDocument;
       if (doc && doc.__ptDesign) return true;
@@ -4542,62 +4594,6 @@
   globalThis.OffscreenCanvas = OffscreenCanvas;
 
   // ---- helpers: classList, dataset, style -----------------------------------
-  function makeClassList(el, attr) {
-    const name = attr || 'class';
-    const get = () => __s_split(__ptGetA(el, name) || '', /\s+/).filter(Boolean);
-    const set = (arr) => __ptSetA(el, name, arr.join(' '));
-    // A real `DOMTokenList`, not a literal: iterable, indexable, named
-    // (`[...el.classList]` is common).
-    const proto = (globalThis.DOMTokenList && globalThis.DOMTokenList.prototype) || Object.prototype;
-    try {
-      if (proto !== Object.prototype && !Object.getOwnPropertyDescriptor(proto, Symbol.toStringTag)) {
-        Object.defineProperty(proto, Symbol.toStringTag, { value: 'DOMTokenList', configurable: true });
-      }
-    } catch (e) {}
-    const api = Object.create(proto);
-    Object.assign(api, {
-      contains: (c) => __s_includes(get(), c),
-      add: (...cs) => { const s = get(); for (const c of cs) if (!__s_includes(s, c)) s.push(c); set(s); },
-      remove: (...cs) => set(get().filter(c => !__s_includes(cs, c))),
-      toggle: (c, force) => { const s = get(); const has = __s_includes(s, c);
-        if (force === true || (force === undefined && !has)) { if (!has) s.push(c); set(s); return true; }
-        set(s.filter(x => x !== c)); return false; },
-      replace: (a, b) => { const s = get(); const i = __s_indexOf(s, a); if (i < 0) return false; s[i] = b; set(s); return true; },
-      supports: () => true,
-      item: (i) => get()[i] || null,
-      forEach(fn, self) { get().forEach((v, i) => fn.call(self, v, i, api)); },
-      entries() { return get().entries(); },
-      keys() { return get().keys(); },
-      values() { return get().values(); },
-      toString: () => get().join(' '),
-      [Symbol.iterator]() { return get()[Symbol.iterator](); },
-    });
-    Object.defineProperty(api, 'length', { get: () => get().length, configurable: true });
-    Object.defineProperty(api, 'value', {
-      get: () => get().join(' '), set: (v) => __ptSetA(el, name, String(v)), configurable: true,
-    });
-    // Live indexed keys: the list is read from the attribute on every access.
-    return __ptProxy(api, {
-      get(t, k, r) {
-        if (typeof k === 'string' && /^\d+$/.test(k)) return get()[+k];
-        return Reflect.get(t, k, r);
-      },
-      has(t, k) {
-        if (typeof k === 'string' && /^\d+$/.test(k)) return +k < get().length;
-        return Reflect.has(t, k);
-      },
-      ownKeys(t) {
-        return get().map((_, i) => String(i)).concat(Reflect.ownKeys(t).filter((k) => typeof k !== 'string' || !/^\d+$/.test(k)));
-      },
-      getOwnPropertyDescriptor(t, k) {
-        if (typeof k === 'string' && /^\d+$/.test(k)) {
-          const v = get()[+k];
-          return v === undefined ? undefined : { value: v, enumerable: true, configurable: true, writable: false };
-        }
-        return Reflect.getOwnPropertyDescriptor(t, k);
-      },
-    });
-  }
   // ---- CSSOM ---------------------------------------------------------------
   // Real stylesheets: Cloudflare's collector reads `document.styleSheets`
   // hundreds of times early in stage two (rules, selectors, cssText).
@@ -5933,7 +5929,14 @@
         return typeof v === 'function' ? v.bind(t) : v;
       },
       set: (t, p, v) => {
-        if (p === 'cssText') { t.cssText = v; return true; }
+        if (p === 'cssText') {
+          const m = __styleTextMap(String(v)), imp = __cssImp(map);
+          map.clear(); imp.clear();
+          for (const [name, x] of m) map.set(name, x);
+          for (const name of m.__ptImp || []) imp.add(name);
+          write(map);
+          return true;
+        }
         const k = dash(String(p));
         if (__cssImportantIn(v)) return true;
         if (v === '' || v == null) __cssDrop(map, k); else { __cssStore(map, k, v); __cssImp(map).delete(k); }
@@ -6133,10 +6136,12 @@
     },
     CSSMediaRule: {
       get media() { const st = __om(this); return st.media || (st.media = __mediaList(st.cond)); },
+      set media(v) { this.media.mediaText = v; },
     },
     CSSImportRule: {
       get href() { return __om(this).href; },
       get media() { return __om(this).media; },
+      set media(v) { this.media.mediaText = v; },
       get styleSheet() { return __om(this).styleSheet; },
       get layerName() { return __om(this).layer; },
       get supportsText() { __om(this); return null; },
@@ -6157,6 +6162,7 @@
       get keyText() { return __om(this).keyText; },
       set keyText(v) { __om(this).keyText = __keyText(v); },
       get style() { return __ruleStyle(__om(this)); },
+      set style(v) { this.style.cssText = v; },
     },
     CSSLayerBlockRule: {
       get name() { return __om(this).name; },
@@ -6168,6 +6174,7 @@
     CSSPageRule: {
       get selectorText() { return __om(this).sel || ''; },
       get style() { return __ruleStyle(__om(this)); },
+      set style(v) { this.style.cssText = v; },
     },
     CSSPropertyRule: {
       get name() { return __om(this).name; },
@@ -6188,6 +6195,7 @@
       get parentStyleSheet() { return __sheetOm(this).parent; },
       get title() { return __sheetOm(this).title; },
       get media() { return __sheetOm(this).media; },
+      set media(v) { this.media.mediaText = v; },
       get disabled() { return __sheetOm(this).disabled; },
       set disabled(v) { const st = __sheetOm(this); if (st.disabled !== !!v) { st.disabled = !!v; __cssomChanged(); } },
     },
@@ -8764,6 +8772,10 @@
     defPair(proto('HTMLOutputElement'), 'defaultValue',
       function () { return this.__ptDefault != null ? this.__ptDefault : this.textContent; },
       function (v) { if (this.__ptDefault != null) this.__ptDefault = String(v); else this.textContent = String(v); });
+    for (const [iface, name, attr] of [['HTMLAreaElement', 'relList', 'rel'], ['HTMLLinkElement', 'sizes', 'sizes'],
+      ['HTMLLinkElement', 'blocking', 'blocking'], ['HTMLScriptElement', 'blocking', 'blocking'], ['HTMLStyleElement', 'blocking', 'blocking'], ['HTMLOutputElement', 'htmlFor', 'for']]) {
+      defPair(proto(iface), name, function () { return __tokenList(this, attr); }, function (v) { this[name].value = v; });
+    }
     // The rendered size: only an image button has one, and nothing renders.
     for (const k of ['width', 'height']) {
       defPair(proto('HTMLInputElement'), k,
@@ -9532,7 +9544,7 @@
     for (const n of ['buffered', 'played', 'seekable']) acc(M, n, function () { return ranges(); });
     acc(M, 'textTracks', function () { const s = st(this); return s.tracks || (s.tracks = mk('TextTrackList', trackMembers)); });
     acc(M, 'remote', function () { const s = st(this); return s.remote || (s.remote = mk('RemotePlayback')); });
-    acc(M, 'controlsList', function () { return makeClassList(this, 'controlslist'); });
+    acc(M, 'controlsList', function () { return __tokenList(this, 'controlslist'); });
     acc(M, 'sinkId', function () { return ''; });
     acc(M, 'webkitAudioDecodedByteCount', function () { return 0; });
     acc(M, 'webkitVideoDecodedByteCount', function () { return 0; });
@@ -9654,6 +9666,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
         }
       }
     }
+    if (__rgReady) __rangesPublish();
   };
   __pt_fillShapes();
 
@@ -11385,6 +11398,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     return m;
   }
   function __mutation(rec) {
+    if (__rgLive.length && rec.type === 'childList') __rangesFollow(rec);
     if (!__moLive) return;
     const type = rec.type;
     let wants = null;
@@ -12193,65 +12207,812 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
   // document present there is a real tree to watch.
   globalThis.CustomElementRegistry = CustomElementRegistry;
   globalThis.customElements = new CustomElementRegistry();
-  // `document.createRange()`: not a full Range, but an object of its interface;
-  // pages measure text with `range.getBoundingClientRect()` and fingerprinters
-  // read its name.
-  const __range = () => {
-    const R = globalThis.Range;
-    const r = Object.create(R && R.prototype ? R.prototype : Object.prototype);
-    let start = document, startOff = 0, end = document, endOff = 0;
-    Object.defineProperties(r, {
-      startContainer: { get: () => start, enumerable: true, configurable: true },
-      endContainer: { get: () => end, enumerable: true, configurable: true },
-      startOffset: { get: () => startOff, enumerable: true, configurable: true },
-      endOffset: { get: () => endOff, enumerable: true, configurable: true },
-      collapsed: { get: () => start === end && startOff === endOff, enumerable: true, configurable: true },
-      commonAncestorContainer: { get: () => start, enumerable: true, configurable: true },
-    });
-    Object.assign(r, {
-      setStart(n, o) { start = n; startOff = o | 0; },
-      setEnd(n, o) { end = n; endOff = o | 0; },
-      setStartBefore(n) { start = n.__ptParent || n; startOff = 0; },
-      setStartAfter(n) { start = n.__ptParent || n; startOff = 0; },
-      setEndBefore(n) { end = n.__ptParent || n; endOff = 0; },
-      setEndAfter(n) { end = n.__ptParent || n; endOff = 0; },
-      selectNode(n) { start = end = n.__ptParent || n; startOff = 0; endOff = 0; },
-      selectNodeContents(n) { start = end = n; startOff = 0; endOff = (n.childNodes || []).length; },
-      collapse(toStart) { if (toStart) { end = start; endOff = startOff; } else { start = end; startOff = endOff; } },
-      cloneRange() { const c = __range(); c.setStart(start, startOff); c.setEnd(end, endOff); return c; },
-      detach() {},
-      toString() { return ''; },
-      // Pages measure text through a range (second only to `measureText`).
-      // Chrome returns one rect per line, which shows how the text wrapped.
-      getClientRects() {
-        const node = start;
-        const el = node && node.__ptType === ELEMENT_NODE ? node
-                 : (node && node.__ptParent) || null;
-        const b = el && el.__ptType === ELEMENT_NODE ? __boxOf(el) : null;
-        if (!b) return __ptRectList([]);
-        const h = (b.asc || 0) + (b.desc || 0);
-        const rows = (b.lines && b.lines.length ? b.lines : [{ width: b.cw }]);
-        return __ptRectList(rows.map((ln, i) =>
-          new DOMRect(b.cx, b.cy + i * (b.line || h), ln.width, h)));
-      },
-      getBoundingClientRect() {
-        const list = this.getClientRects();
-        if (!list.length) return { x: 0, y: 0, width: 0, height: 0, top: 0, right: 0, bottom: 0, left: 0 };
-        let l = Infinity, t = Infinity, r2 = -Infinity, b2 = -Infinity;
-        for (const q of list) { l = Math.min(l, q.left); t = Math.min(t, q.top); r2 = Math.max(r2, q.right); b2 = Math.max(b2, q.bottom); }
-        return { x: l, y: t, left: l, top: t, right: r2, bottom: b2, width: r2 - l, height: b2 - t };
-      },
-      deleteContents() {}, extractContents() { return document.createDocumentFragment(); },
-      cloneContents() { return document.createDocumentFragment(); },
-      insertNode(n) { if (start && start.appendChild) start.appendChild(n); },
-      surroundContents() {},
-      isPointInRange() { return false; },
-      comparePoint() { return 0; },
-      intersectsNode() { return false; },
-    });
+  // ---- Range, StaticRange, Selection ----------------------------------------
+  // The DOM and Selection API standards with Blink's error texts (range.cc,
+  // dom_selection.cc). A live range is [start node, offset, end node, offset];
+  // every mutation moves the boundaries (`__rangesFollow`).
+  const __rgOf = new WeakMap(), __rgStatic = new WeakMap();
+  let __rgSweepAt = 64;
+  const __rgKeep = (r, b) => {
+    __rgOf.set(r, b);
+    if (__rgLive.length >= __rgSweepAt) {
+      __rgLive = __rgLive.filter((w) => w.deref());
+      __rgSweepAt = Math.max(64, __rgLive.length * 2);
+    }
+    __rgLive.push(new WeakRef(r));
     return r;
   };
-  Document.prototype.createRange = function createRange() { return __range(); };
+  const __rgErr = (iface, method, name, text) => __pt_mkErr(name === 'TypeError' ? TypeError : globalThis.DOMException || Error,
+    "Failed to execute '" + method + "' on '" + iface + "': " + text, name);
+  const __rgNew = (sn, so, en, eo) => __rgKeep(Object.create(globalThis.Range.prototype), [sn, so, en, eo]);
+  const __rgBounds = (r) => {
+    const b = r !== null && typeof r === 'object' ? __rgOf.get(r) : undefined;
+    if (!b) throw __pt_mkErr(TypeError, 'Illegal invocation');
+    return b;
+  };
+  const __rgIsData = (n) => n.__ptType === 3 || n.__ptType === 4 || n.__ptType === 7 || n.__ptType === 8;
+  const __rgLen = (n) => (__rgIsData(n) ? n.__ptData.length : n.__ptType === 10 ? 0 : (n.__ptKids || __NO_NODES).length);
+  const __rgIdx = (n) => __s_indexOf(n.__ptParent.__ptKids, n);
+  const __rgRoot = (n) => { while (n.__ptParent) n = n.__ptParent; return n; };
+  const __rgHas = (a, n) => { for (; n; n = n.__ptParent) if (n === a) return true; return false; };
+  // Position of (an, ao) relative to (bn, bo) in one tree: -1, 0 or 1.
+  const __rgCmp = (an, ao, bn, bo) => {
+    if (an === bn) return ao < bo ? -1 : ao > bo ? 1 : 0;
+    const chain = (n) => { const c = []; for (; n; n = n.__ptParent) c.push(n); return c.reverse(); };
+    const a = chain(an), b = chain(bn);
+    let i = 0;
+    while (i < a.length && i < b.length && a[i] === b[i]) i++;
+    if (i === a.length) return ao <= __rgIdx(b[i]) ? -1 : 1;
+    if (i === b.length) return __rgIdx(a[i]) < bo ? -1 : 1;
+    return __rgIdx(a[i]) < __rgIdx(b[i]) ? -1 : 1;
+  };
+  const __rgNode = (v, n, iface, method) => {
+    if (!v || typeof v !== 'object' || v.__ptType === undefined) throw __rgErr(iface, method, 'TypeError', 'parameter ' + n + " is not of type 'Node'.");
+  };
+  const __rgCheck = (n, off, iface, method) => {
+    if (n.__ptType === 10) throw __rgErr(iface, method, 'InvalidNodeTypeError', "The node provided is of type '" + n.nodeName + "'.");
+    const len = __rgLen(n);
+    if (off <= len) return;
+    if (off > 0x7FFFFFFF) throw __rgErr(iface, method, 'IndexSizeError', 'The offset ' + off + ' is invalid.');
+    throw __rgErr(iface, method, 'IndexSizeError', __rgIsData(n) ? 'The offset ' + off + " is larger than the node's length (" + len + ').' : 'There is no child at offset ' + off + '.');
+  };
+  const __rgSetStart = (b, n, o) => {
+    if (__rgRoot(n) !== __rgRoot(b[2]) || __rgCmp(n, o, b[2], b[3]) > 0) { b[2] = n; b[3] = o; }
+    b[0] = n; b[1] = o;
+  };
+  const __rgSetEnd = (b, n, o) => {
+    if (__rgRoot(n) !== __rgRoot(b[0]) || __rgCmp(n, o, b[0], b[1]) < 0) { b[0] = n; b[1] = o; }
+    b[2] = n; b[3] = o;
+  };
+  const __rgCommon = (b) => { let c = b[0]; while (!__rgHas(c, b[2])) c = c.__ptParent; return c; };
+  const __rgParent = (n, method) => {
+    if (!n.__ptParent) throw __rgErr('Range', method, 'InvalidNodeTypeError', 'the given Node has no parent.');
+    return n.__ptParent;
+  };
+  // Text nodes of a range with the selected part of each: [node, from, to].
+  const __rgTexts = (b) => {
+    const out = [], top = __rgCommon(b);
+    __walkTree(top, (n) => {
+      if (n.__ptType !== 3 && n.__ptType !== 4) return;
+      const from = n === b[0] ? b[1] : 0, to = n === b[2] ? b[3] : n.__ptData.length;
+      if (n !== b[0] && __rgCmp(n, 0, b[0], b[1]) < 0) return;
+      if (n !== b[2] && __rgCmp(n, n.__ptData.length, b[2], b[3]) > 0) return;
+      out.push([n, from, to]);
+    });
+    return out;
+  };
+  const __rgFragment = (doc) => { const f = new DocumentFragment(); f.__ptDoc = doc; return f; };
+  // 'clone' copies the contents, 'extract' moves them out, 'delete' drops them.
+  const __rgContents = (b, mode, method) => {
+    const [sn, so, en, eo] = b, doc = sn.__ptType === 9 ? sn : sn.__ptDoc;
+    const frag = mode === 'delete' ? null : __rgFragment(doc);
+    if (sn === en && so === eo) return frag;
+    const cutData = (n, from, to) => {
+      if (frag) { const c = __cloneOne(n); c.__ptData = __s_slice(n.__ptData, from, to); __ptAdd.call(frag, c); }
+      if (mode !== 'clone') __cdReplace(n, from, to - from, '');
+    };
+    if (sn === en && __rgIsData(sn)) { cutData(sn, so, eo); return frag; }
+    const top = __rgCommon(b);
+    const childOf = (n) => { while (n.__ptParent !== top) n = n.__ptParent; return n; };
+    const first = sn === top ? null : childOf(sn), last = en === top ? null : childOf(en);
+    const kids = top.__ptKids;
+    const inside = __s_slice(kids, first ? __rgIdx(first) + 1 : so, last ? __rgIdx(last) : eo);
+    if (frag && inside.some((n) => n.__ptType === 10)) throw __rgErr('Range', method, 'HierarchyRequestError', 'The Range contains a doctype node.');
+    let at = [sn, so];
+    if (mode !== 'clone' && first) at = [top, __rgIdx(first) + 1];
+    const side = (child, sub) => {
+      if (__rgIsData(child)) { cutData(child, sub[1], sub[3]); return; }
+      if (!frag) { __rgContents(sub, mode, method); return; }
+      const c = __cloneOne(child);
+      __ptAdd.call(frag, c);
+      __ptAdd.call(c, __rgContents(sub, mode, method));
+    };
+    if (first) side(first, [sn, so, first, __rgLen(first)]);
+    for (const n of inside) {
+      if (mode === 'delete') __ptDrop.call(top, n);
+      else __ptAdd.call(frag, mode === 'clone' ? __ptCloneNode.call(n, true) : n);
+    }
+    if (last) side(last, [last, 0, en, eo]);
+    if (mode !== 'clone') { b[0] = b[2] = at[0]; b[1] = b[3] = at[1]; }
+    return frag;
+  };
+  // Chrome returns one rect per line, which shows how the text wrapped.
+  const __rgRects = (b) => {
+    const el = b[0].__ptType === ELEMENT_NODE ? b[0] : b[0].__ptParent;
+    const box = el && el.__ptType === ELEMENT_NODE ? __boxOf(el) : null;
+    if (!box) return __ptRectList([]);
+    const h = (box.asc || 0) + (box.desc || 0);
+    const rows = box.lines && box.lines.length ? box.lines : [{ width: box.cw }];
+    return __ptRectList(rows.map((ln, i) => new DOMRect(box.cx, box.cy + i * (box.line || h), ln.width, h)));
+  };
+  const __rangeMembers = {
+    get commonAncestorContainer() { return __rgCommon(__rgBounds(this)); },
+    setStart(node, offset) { const b = __rgBounds(this); __needArgs(arguments.length, 2, 'setStart', 'Range'); __rgNode(node, 1, 'Range', 'setStart'); const o = __u32(offset); __rgCheck(node, o, 'Range', 'setStart'); __rgSetStart(b, node, o); },
+    setEnd(node, offset) { const b = __rgBounds(this); __needArgs(arguments.length, 2, 'setEnd', 'Range'); __rgNode(node, 1, 'Range', 'setEnd'); const o = __u32(offset); __rgCheck(node, o, 'Range', 'setEnd'); __rgSetEnd(b, node, o); },
+    setStartBefore(node) { const b = __rgBounds(this); __rgNode(node, 1, 'Range', 'setStartBefore'); __rgSetStart(b, __rgParent(node, 'setStartBefore'), __rgIdx(node)); },
+    setStartAfter(node) { const b = __rgBounds(this); __rgNode(node, 1, 'Range', 'setStartAfter'); __rgSetStart(b, __rgParent(node, 'setStartAfter'), __rgIdx(node) + 1); },
+    setEndBefore(node) { const b = __rgBounds(this); __rgNode(node, 1, 'Range', 'setEndBefore'); __rgSetEnd(b, __rgParent(node, 'setEndBefore'), __rgIdx(node)); },
+    setEndAfter(node) { const b = __rgBounds(this); __rgNode(node, 1, 'Range', 'setEndAfter'); __rgSetEnd(b, __rgParent(node, 'setEndAfter'), __rgIdx(node) + 1); },
+    collapse(toStart = false) { const b = __rgBounds(this); if (toStart) { b[2] = b[0]; b[3] = b[1]; } else { b[0] = b[2]; b[1] = b[3]; } },
+    selectNode(node) { const b = __rgBounds(this); __rgNode(node, 1, 'Range', 'selectNode'); const p = __rgParent(node, 'selectNode'), i = __rgIdx(node); b[0] = b[2] = p; b[1] = i; b[3] = i + 1; },
+    selectNodeContents(node) { const b = __rgBounds(this); __rgNode(node, 1, 'Range', 'selectNodeContents'); __rgCheck(node, 0, 'Range', 'selectNodeContents'); b[0] = b[2] = node; b[1] = 0; b[3] = __rgLen(node); },
+    compareBoundaryPoints(how, sourceRange) {
+      const b = __rgBounds(this);
+      __needArgs(arguments.length, 2, 'compareBoundaryPoints', 'Range');
+      const s = sourceRange !== null && typeof sourceRange === 'object' ? __rgOf.get(sourceRange) : undefined;
+      if (!s) throw __rgErr('Range', 'compareBoundaryPoints', 'TypeError', "parameter 2 is not of type 'Range'.");
+      const h = Number(how) & 0xFFFF;
+      if (h > 3) throw __rgErr('Range', 'compareBoundaryPoints', 'NotSupportedError', "The comparison method provided must be one of 'START_TO_START', 'START_TO_END', 'END_TO_END', or 'END_TO_START'.");
+      if (__rgRoot(b[0]) !== __rgRoot(s[0])) throw __rgErr('Range', 'compareBoundaryPoints', 'WrongDocumentError', 'The source range is in a different document than this range.');
+      const mine = h === 0 || h === 3 ? 0 : 2, his = h === 0 || h === 1 ? 0 : 2;
+      return __rgCmp(b[mine], b[mine + 1], s[his], s[his + 1]);
+    },
+    comparePoint(node, offset) {
+      const b = __rgBounds(this);
+      __needArgs(arguments.length, 2, 'comparePoint', 'Range'); __rgNode(node, 1, 'Range', 'comparePoint');
+      if (__rgRoot(node) !== __rgRoot(b[0])) throw __rgErr('Range', 'comparePoint', 'WrongDocumentError', 'The node provided and the Range are not in the same tree.');
+      const o = __u32(offset); __rgCheck(node, o, 'Range', 'comparePoint');
+      return __rgCmp(node, o, b[0], b[1]) < 0 ? -1 : __rgCmp(node, o, b[2], b[3]) > 0 ? 1 : 0;
+    },
+    isPointInRange(node, offset) {
+      const b = __rgBounds(this);
+      __needArgs(arguments.length, 2, 'isPointInRange', 'Range'); __rgNode(node, 1, 'Range', 'isPointInRange');
+      if (__rgRoot(node) !== __rgRoot(b[0])) return false;
+      const o = __u32(offset); __rgCheck(node, o, 'Range', 'isPointInRange');
+      return __rgCmp(node, o, b[0], b[1]) >= 0 && __rgCmp(node, o, b[2], b[3]) <= 0;
+    },
+    intersectsNode(node) {
+      const b = __rgBounds(this);
+      __needArgs(arguments.length, 1, 'intersectsNode', 'Range'); __rgNode(node, 1, 'Range', 'intersectsNode');
+      if (__rgRoot(node) !== __rgRoot(b[0])) return false;
+      const p = node.__ptParent;
+      if (!p) return true;
+      const i = __rgIdx(node);
+      return __rgCmp(p, i, b[2], b[3]) < 0 && __rgCmp(p, i + 1, b[0], b[1]) > 0;
+    },
+    cloneRange() { const b = __rgBounds(this); return __rgNew(b[0], b[1], b[2], b[3]); },
+    detach() { __rgBounds(this); },
+    cloneContents() { return __rgContents(__rgBounds(this), 'clone', 'cloneContents'); },
+    extractContents() { return __rgContents(__rgBounds(this), 'extract', 'extractContents'); },
+    deleteContents() { __rgContents(__rgBounds(this), 'delete', 'deleteContents'); },
+    insertNode(node) {
+      const b = __rgBounds(this);
+      __needArgs(arguments.length, 1, 'insertNode', 'Range'); __rgNode(node, 1, 'Range', 'insertNode');
+      __rgInsert(b, node);
+    },
+    surroundContents(newParent) {
+      const b = __rgBounds(this);
+      __needArgs(arguments.length, 1, 'surroundContents', 'Range'); __rgNode(newParent, 1, 'Range', 'surroundContents');
+      const up = (n) => (__rgIsData(n) ? n.__ptParent : n);
+      if (up(b[0]) !== up(b[2])) throw __rgErr('Range', 'surroundContents', 'InvalidStateError', 'The Range has partially selected a non-Text node.');
+      if (newParent.__ptType === 9 || newParent.__ptType === 10 || newParent.__ptType === 11) throw __rgErr('Range', 'surroundContents', 'InvalidNodeTypeError', "The node provided is of type '" + newParent.nodeName + "'.");
+      __ptDropKids(newParent);
+      const f = __rgContents(b, 'extract', 'surroundContents');
+      __rgInsert(b, newParent);
+      __ptAdd.call(newParent, f);
+      const i = __rgIdx(newParent);
+      b[0] = b[2] = newParent.__ptParent; b[1] = i; b[3] = i + 1;
+    },
+    createContextualFragment(fragment) {
+      const b = __rgBounds(this);
+      __needArgs(arguments.length, 1, 'createContextualFragment', 'Range');
+      const html = __pt_ttSink('TrustedHTML', 'Range createContextualFragment', fragment, "Failed to execute 'createContextualFragment' on 'Range'");
+      let ctx = b[0].__ptType === ELEMENT_NODE ? b[0] : b[0].__ptParent;
+      if (!ctx || ctx.__ptType !== ELEMENT_NODE || ctx.__ptLocal === 'html') ctx = null;
+      const doc = b[0].__ptType === 9 ? b[0] : b[0].__ptDoc, f = __rgFragment(doc);
+      for (const n of parseFragment(String(html), ctx || doc)) __ptAdd.call(f, n);
+      return f;
+    },
+    expand(unit) { __rgBounds(this); },
+    getClientRects() { return __rgRects(__rgBounds(this)); },
+    getBoundingClientRect() {
+      const list = __rgRects(__rgBounds(this));
+      if (!list.length) return new DOMRect(0, 0, 0, 0);
+      let l = Infinity, t = Infinity, r = -Infinity, m = -Infinity;
+      for (const q of list) { l = Math.min(l, q.left); t = Math.min(t, q.top); r = Math.max(r, q.right); m = Math.max(m, q.bottom); }
+      return new DOMRect(l, t, r - l, m - t);
+    },
+    toString() {
+      let s = '';
+      for (const [n, from, to] of __rgTexts(__rgBounds(this))) s += __s_slice(n.__ptData, from, to);
+      return s;
+    },
+  };
+  function __rgInsert(b, node) {
+    const [sn, so] = b;
+    if (sn === node || (__rgIsData(sn) && (sn.__ptType !== 3 || !sn.__ptParent))) throw __rgErr('Range', 'insertNode', 'HierarchyRequestError', 'This node type does not support this method.');
+    let ref = sn.__ptType === 3 ? sn : sn.__ptKids[so] || null;
+    const p = ref ? ref.__ptParent : sn;
+    __needNotAncestor(p, node, 'insertNode', 'Range');
+    const same = b[0] === b[2] && b[1] === b[3];
+    if (sn.__ptType === 3) ref = sn.splitText(so);
+    if (node === ref) ref = p.__ptKids[__rgIdx(ref) + 1] || null;
+    if (node.__ptParent) __ptDrop.call(node.__ptParent, node);
+    let end = ref ? __rgIdx(ref) : p.__ptKids.length;
+    end += node.__ptType === 11 ? node.__ptKids.length : 1;
+    __ptInsert.call(p, node, ref);
+    if (same) { b[2] = p; b[3] = end; }
+  }
+  const __rgAny = (r) => {
+    const b = r !== null && typeof r === 'object' ? __rgOf.get(r) || __rgStatic.get(r) : undefined;
+    if (!b) throw __pt_mkErr(TypeError, 'Illegal invocation');
+    return b;
+  };
+  const __abstractRangeMembers = {
+    get startContainer() { return __rgAny(this)[0]; },
+    get startOffset() { return __rgAny(this)[1]; },
+    get endContainer() { return __rgAny(this)[2]; },
+    get endOffset() { return __rgAny(this)[3]; },
+    get collapsed() { const b = __rgAny(this); return b[0] === b[2] && b[1] === b[3]; },
+  };
+
+  // The selection of the document: one live range and the end the focus is at.
+  const __sel = { range: null, back: false, directed: false, object: null, told: false };
+  const __selB = () => {
+    if (!__sel.range) return null;
+    const b = __rgOf.get(__sel.range);
+    return __connectedFast(b[0]) && __connectedFast(b[2]) ? b : null;
+  };
+  const __selThis = (s) => { if (s === null || typeof s !== 'object' || s !== __sel.object) throw __pt_mkErr(TypeError, 'Illegal invocation'); };
+  // `selectionchange` is one task for any number of changes.
+  const __selChanged = () => {
+    if (__sel.told) return;
+    __sel.told = true;
+    __ptLater(() => { __sel.told = false; __ptSend(globalThis.document, __ptTrust(new (__ptCtor('Event'))('selectionchange'))); });
+  };
+  const __selClear = () => { if (__sel.range) { __sel.range = null; __selChanged(); } __sel.back = __sel.directed = false; };
+  const __selPut = (range, back, directed) => { __sel.range = range; __sel.back = back; __sel.directed = directed; __selChanged(); };
+  const __selValidRg = (n) => (n.__ptType === 9 ? n : n.__ptDoc) === globalThis.document && __connectedFast(n);
+  const __selSpan = (an, ao, fn, fo) => {
+    const back = __rgRoot(an) === __rgRoot(fn) && __rgCmp(an, ao, fn, fo) > 0;
+    if (__rgRoot(an) !== __rgRoot(fn)) { an = fn; ao = fo; }
+    __selPut(back ? __rgNew(fn, fo, an, ao) : __rgNew(an, ao, fn, fo), back, true);
+  };
+  const __selCollapse = (node, offset, method) => {
+    if (node === null || node === undefined) { __selClear(); return; }
+    __rgNode(node, 1, 'Selection', method);
+    const o = __u32(offset === undefined ? 0 : offset);
+    __rgCheck(node, o, 'Selection', method);
+    if (__selValidRg(node)) __selPut(__rgNew(node, o, node, o), false, false);
+  };
+  const __selEnd = (focus) => { const b = __selB(); return b ? (__sel.back === focus ? [b[0], b[1]] : [b[2], b[3]]) : [null, 0]; };
+  const __Segmenter = typeof Intl === 'object' ? Intl.Segmenter : undefined;
+  const __docMake = Document.prototype.createElement;
+  const __getEditable = (Object.getOwnPropertyDescriptor(Element.prototype, 'isContentEditable') || Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'isContentEditable')).get;
+  const __isEditableEl = (e) => __getEditable.call(e);
+  const __editHost = (n) => {
+    let e = n && n.__ptType === ELEMENT_NODE ? n : n && n.__ptParent, host = null;
+    for (; e && e.__ptType === ELEMENT_NODE; e = e.__ptParent) if (__isEditableEl(e)) host = e;
+    return host;
+  };
+  const __isInlineEl = (e) => /^(inline|contents|ruby)/.test(__computedValue(e, 'display') || 'inline');
+
+  // The rendered text under a node, one string: `segs` maps it back to text
+  // nodes, a line break stands between blocks and for `<br>`.
+  const __flatText = (root) => {
+    let text = '';
+    const segs = [];
+    const brk = () => { if (text && text[text.length - 1] !== '\n') text += '\n'; };
+    const visit = (n) => {
+      for (const c of n.__ptKids || __NO_NODES) {
+        if (c.__ptType === 3 || c.__ptType === 4) {
+          if (!c.__ptData || (!__s_trim(c.__ptData) && !(segs.length && text[text.length - 1] !== '\n'))) continue;
+          segs.push([c, text.length]);
+          text += c.__ptData;
+        } else if (c.__ptType === ELEMENT_NODE && !__isHiddenEl(c)) {
+          if (c.__ptLocal === 'br') { text += '\n'; continue; }
+          const block = !__isInlineEl(c);
+          if (block) brk();
+          visit(c);
+          if (block) brk();
+        }
+      }
+    };
+    visit(root);
+    return { text, segs };
+  };
+  const __flatIndex = (flat, n, o) => {
+    let after = flat.text.length;
+    for (const [t, at] of flat.segs) {
+      if (t === n) return at + Math.min(o, t.__ptData.length);
+      if (__rgCmp(t, 0, n, o) >= 0) { after = at; break; }
+    }
+    return after;
+  };
+  const __flatPoint = (flat, i) => {
+    let last = null;
+    for (const [t, at] of flat.segs) {
+      if (at > i) break;
+      last = [t, Math.min(i - at, t.__ptData.length)];
+      if (i <= at + t.__ptData.length) break;
+    }
+    return last || (flat.segs.length ? [flat.segs[0][0], 0] : null);
+  };
+  const __segmenters = {};
+  const __textEdges = (text, by) => {
+    const s = __segmenters[by] || (__segmenters[by] = new __Segmenter(undefined, { granularity: by }));
+    const out = [];
+    for (const g of s.segment(text)) out.push([g.index, g.index + g.segment.length, g.isWordLike !== false]);
+    return out;
+  };
+  // Where one step of `Selection.modify` lands, as an index into the text.
+  // Lines are paragraphs here: the layout keeps no per-line text offsets.
+  const __modifyStep = (text, i, fwd, unit) => {
+    const lineStart = (k) => { while (k > 0 && text[k - 1] !== '\n') k--; return k; };
+    const lineEnd = (k) => { while (k < text.length && text[k] !== '\n') k++; return k; };
+    switch (unit) {
+      case 'character': case 'sentence': {
+        const edges = __textEdges(text, unit === 'character' ? 'grapheme' : 'sentence');
+        if (fwd) { for (const e of edges) if (e[0] > i || e[1] === text.length) return Math.max(i, e[0] > i ? e[0] : e[1]); return i; }
+        let at = 0;
+        for (const e of edges) if (e[0] < i) at = e[0];
+        return at;
+      }
+      case 'word': {
+        // As on Linux and macOS: forward to the end of a word, back to a start.
+        const edges = __textEdges(text, 'word');
+        if (fwd) { for (const e of edges) if (e[2] && e[1] > i) return e[1]; return text.length; }
+        let at = 0;
+        for (const e of edges) if (e[2] && e[0] < i) at = e[0];
+        return at;
+      }
+      case 'line': case 'paragraph': {
+        const s = lineStart(i), col = i - s;
+        if (fwd) { const e = lineEnd(i); return e >= text.length ? text.length : Math.min(e + 1 + col, lineEnd(e + 1)); }
+        return s === 0 ? 0 : Math.min(lineStart(s - 1) + col, s - 1);
+      }
+      case 'lineboundary': case 'paragraphboundary': return fwd ? lineEnd(i) : lineStart(i);
+      case 'sentenceboundary': {
+        for (const e of __textEdges(text, 'sentence')) if (i >= e[0] && i < e[1]) return fwd ? e[1] : e[0];
+        return i;
+      }
+      default: return fwd ? text.length : 0;
+    }
+  };
+  const __selectionMembers = {
+    get anchorNode() { __selThis(this); return __selEnd(false)[0]; },
+    get anchorOffset() { __selThis(this); return __selEnd(false)[1]; },
+    get focusNode() { __selThis(this); return __selEnd(true)[0]; },
+    get focusOffset() { __selThis(this); return __selEnd(true)[1]; },
+    get isCollapsed() { __selThis(this); const b = __selB(); return !b || (b[0] === b[2] && b[1] === b[3]); },
+    get rangeCount() { __selThis(this); return __selB() ? 1 : 0; },
+    get type() { __selThis(this); const b = __selB(); return !b ? 'None' : b[0] === b[2] && b[1] === b[3] ? 'Caret' : 'Range'; },
+    get direction() { __selThis(this); const b = __selB(); return !b || !__sel.directed || (b[0] === b[2] && b[1] === b[3]) ? 'none' : __sel.back ? 'backward' : 'forward'; },
+    get baseNode() { __selThis(this); return __selEnd(false)[0]; },
+    get baseOffset() { __selThis(this); return __selEnd(false)[1]; },
+    get extentNode() { __selThis(this); return __selEnd(true)[0]; },
+    get extentOffset() { __selThis(this); return __selEnd(true)[1]; },
+    getRangeAt(index) {
+      __selThis(this); __needArgs(arguments.length, 1, 'getRangeAt', 'Selection');
+      const i = __u32(index);
+      if (i >= (__selB() ? 1 : 0)) throw __rgErr('Selection', 'getRangeAt', 'IndexSizeError', i + ' is not a valid index.');
+      return __sel.range;
+    },
+    addRange(range) {
+      __selThis(this); __needArgs(arguments.length, 1, 'addRange', 'Selection');
+      const b = range !== null && typeof range === 'object' ? __rgOf.get(range) : undefined;
+      if (!b) throw __rgErr('Selection', 'addRange', 'TypeError', "parameter 1 is not of type 'Range'.");
+      if (!__selB() && __selValidRg(b[0])) __selPut(range, false, false);
+    },
+    removeRange(range) {
+      __selThis(this); __needArgs(arguments.length, 1, 'removeRange', 'Selection');
+      if (range === null || typeof range !== 'object' || !__rgOf.has(range)) throw __rgErr('Selection', 'removeRange', 'TypeError', "parameter 1 is not of type 'Range'.");
+      if (__selB() && range === __sel.range) __selClear();
+      else throw __rgErr('Selection', 'removeRange', 'NotFoundError', 'Range not found.');
+    },
+    removeAllRanges() { __selThis(this); __selClear(); },
+    empty() { __selThis(this); __selClear(); },
+    collapse(node, offset = 0) { __selThis(this); __needArgs(arguments.length, 1, 'collapse', 'Selection'); __selCollapse(node, offset, 'collapse'); },
+    setPosition(node, offset = 0) { __selThis(this); __needArgs(arguments.length, 1, 'setPosition', 'Selection'); __selCollapse(node, offset, 'setPosition'); },
+    collapseToStart() { __selThis(this); const b = __selB(); if (!b) throw __rgErr('Selection', 'collapseToStart', 'InvalidStateError', 'there is no selection.'); __selPut(__rgNew(b[0], b[1], b[0], b[1]), false, false); },
+    collapseToEnd() { __selThis(this); const b = __selB(); if (!b) throw __rgErr('Selection', 'collapseToEnd', 'InvalidStateError', 'there is no selection.'); __selPut(__rgNew(b[2], b[3], b[2], b[3]), false, false); },
+    extend(node, offset = 0) {
+      __selThis(this); __needArgs(arguments.length, 1, 'extend', 'Selection'); __rgNode(node, 1, 'Selection', 'extend');
+      if (!__selValidRg(node)) return;
+      if (!__selB()) throw __rgErr('Selection', 'extend', 'InvalidStateError', "This Selection object doesn't have any Ranges.");
+      const o = __u32(offset);
+      __rgCheck(node, o, 'Selection', 'extend');
+      const [an, ao] = __selEnd(false);
+      __selSpan(an, ao, node, o);
+    },
+    setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset) {
+      __selThis(this); __needArgs(arguments.length, 4, 'setBaseAndExtent', 'Selection');
+      if (anchorNode === null || anchorNode === undefined) { __selClear(); return; }
+      __rgNode(anchorNode, 1, 'Selection', 'setBaseAndExtent');
+      const ao = __u32(anchorOffset), fo = __u32(focusOffset);
+      __rgCheck(anchorNode, ao, 'Selection', 'setBaseAndExtent');
+      if (focusNode === null || focusNode === undefined) { if (__selValidRg(anchorNode)) __selPut(__rgNew(anchorNode, ao, anchorNode, ao), false, true); return; }
+      __rgNode(focusNode, 3, 'Selection', 'setBaseAndExtent');
+      __rgCheck(focusNode, fo, 'Selection', 'setBaseAndExtent');
+      if (__selValidRg(anchorNode) && __selValidRg(focusNode)) __selSpan(anchorNode, ao, focusNode, fo);
+    },
+    selectAllChildren(node) {
+      __selThis(this); __needArgs(arguments.length, 1, 'selectAllChildren', 'Selection'); __rgNode(node, 1, 'Selection', 'selectAllChildren');
+      __rgCheck(node, 0, 'Selection', 'selectAllChildren');
+      if (__selValidRg(node)) __selSpan(node, 0, node, (node.__ptKids || __NO_NODES).length);
+    },
+    containsNode(node, allowPartial = false) {
+      __selThis(this); __needArgs(arguments.length, 1, 'containsNode', 'Selection'); __rgNode(node, 1, 'Selection', 'containsNode');
+      const b = __selB(), p = node.__ptParent;
+      if (!b || !p || __rgRoot(p) !== __rgRoot(b[0])) return false;
+      const i = __rgIdx(node);
+      if (__rgCmp(p, i, b[0], b[1]) >= 0 && __rgCmp(p, i + 1, b[2], b[3]) <= 0) return true;
+      if (__rgCmp(p, i, b[2], b[3]) > 0 || __rgCmp(p, i + 1, b[0], b[1]) < 0) return false;
+      return !!allowPartial || node.__ptType === 3;
+    },
+    deleteFromDocument() { __selThis(this); const b = __selB(); if (b) __rgContents(b, 'delete', 'deleteFromDocument'); },
+    getComposedRanges() {
+      __selThis(this);
+      const b = __selB();
+      if (!b) return [];
+      const r = Object.create(globalThis.StaticRange.prototype);
+      __rgStatic.set(r, __s_slice(b));
+      return [r];
+    },
+    modify(alter, direction, granularity) {
+      __selThis(this);
+      const how = __s_toLowerCase(String(alter)), dir = __s_toLowerCase(String(direction)), unit = __s_toLowerCase(String(granularity));
+      if (how !== 'move' && how !== 'extend') return;
+      if (!__s_includes(['forward', 'backward', 'left', 'right'], dir)) return;
+      if (!__s_includes(['character', 'word', 'sentence', 'line', 'paragraph', 'lineboundary', 'sentenceboundary', 'paragraphboundary', 'documentboundary'], unit)) return;
+      const b = __selB();
+      if (!b) return;
+      let [n, o] = __selEnd(true);
+      const el = n.__ptType === ELEMENT_NODE ? n : n.__ptParent;
+      const rtl = el && el.__ptType === ELEMENT_NODE && __computedValue(el, 'direction') === 'rtl';
+      const fwd = dir === 'forward' || dir === (rtl ? 'left' : 'right');
+      const flat = __flatText(__editHost(n) || globalThis.document.body || globalThis.document.documentElement);
+      let at;
+      // A step by character out of a range only closes it.
+      if (how === 'move' && unit === 'character' && !(b[0] === b[2] && b[1] === b[3])) at = fwd ? [b[2], b[3]] : [b[0], b[1]];
+      else at = __flatPoint(flat, __modifyStep(flat.text, __flatIndex(flat, n, o), fwd, unit));
+      if (!at) return;
+      if (how === 'move') __selPut(__rgNew(at[0], at[1], at[0], at[1]), false, false);
+      else { const [an, ao] = __selEnd(false); __selSpan(an, ao, at[0], at[1]); }
+    },
+    toString() {
+      __selThis(this);
+      const b = __selB();
+      if (!b) return '';
+      let out = '', prev = null;
+      const blockOf = (n) => { let e = n.__ptParent; while (e && e.__ptType === ELEMENT_NODE && __isInlineEl(e)) e = e.__ptParent; return e; };
+      for (const [n, from, to] of __rgTexts(b)) {
+        const p = n.__ptParent;
+        if (p && p.__ptType === ELEMENT_NODE && __isHiddenEl(p)) continue;
+        const pre = p && p.__ptType === ELEMENT_NODE && /^(pre|break-spaces)/.test(__computedValue(p, 'white-space') || '');
+        const block = blockOf(n);
+        let s = __s_slice(n.__ptData, from, to);
+        if (!pre) s = __s_replace(s, /[ \t\n\r]+/g, ' ');
+        if (prev !== null && block !== prev) {
+          if (!__s_trim(s)) continue;
+          const gap = (block && block.__ptLocal === 'p') || (prev && prev.__ptLocal === 'p');
+          out = __s_replace(out, / $/, '') + (gap ? '\n\n' : '\n');
+          s = __s_replace(s, /^ /, '');
+        } else if (!pre && / $/.test(out)) s = __s_replace(s, /^ /, '');
+        if (!s) continue;
+        out += s; prev = block;
+      }
+      return out;
+    },
+  };
+
+  // ---- Editing commands (editor_command.cc) -----------------------------------
+  const __CMD = {};
+  for (const k of ['backColor', 'bold', 'createLink', 'fontName', 'fontSize', 'fontSizeDelta', 'foreColor', 'formatBlock', 'hiliteColor', 'indent', 'insertHorizontalRule', 'insertImage', 'insertNewlineInQuotedContent',
+    'insertOrderedList', 'insertUnorderedList', 'italic', 'justifyCenter', 'justifyFull', 'justifyLeft', 'justifyNone', 'justifyRight', 'outdent', 'strikethrough', 'subscript', 'superscript', 'underline', 'removeFormat']) __CMD[__s_toLowerCase(k)] = 'rich';
+  for (const k of ['delete', 'forwardDelete', 'insertHTML', 'insertLineBreak', 'insertParagraph', 'insertText', 'transpose']) __CMD[__s_toLowerCase(k)] = 'edit';
+  for (const k of ['defaultParagraphSeparator', 'findString', 'print', 'styleWithCSS', 'useCSS']) __CMD[__s_toLowerCase(k)] = 'always';
+  Object.assign(__CMD, { copy: 'copy', cut: 'cut', undo: 'never', redo: 'never', selectall: 'selectall', unselect: 'unselect', unlink: 'richrange', pasteandmatchstyle: 'never' });
+  // Toggled styles: computed property, value, the element that makes it, others
+  // that count as it, the value that undoes it, the input type.
+  const __TOGGLE = {
+    bold: ['font-weight', (v) => Number(v) >= 600 || v === 'bold', 'b', ['b', 'strong'], 'normal', 'formatBold'],
+    italic: ['font-style', (v) => v === 'italic' || v === 'oblique', 'i', ['i', 'em'], 'normal', 'formatItalic'],
+    underline: ['text-decoration-line', (v) => __s_includes(v, 'underline'), 'u', ['u', 'ins'], 'none', 'formatUnderline'],
+    strikethrough: ['text-decoration-line', (v) => __s_includes(v, 'line-through'), 'strike', ['strike', 's', 'del'], 'none', 'formatStrikeThrough'],
+    subscript: ['vertical-align', (v) => v === 'sub', 'sub', ['sub'], 'baseline', 'formatSubscript'],
+    superscript: ['vertical-align', (v) => v === 'super', 'sup', ['sup'], 'baseline', 'formatSuperscript'],
+  };
+  const __edit = { css: false, separator: 'div' };
+  const __textControl = () => { const a = globalThis.document.__ptActive; return a && (a.__ptLocal === 'textarea' || (a.__ptLocal === 'input' && __TEXTISH.test(__inputType(a)))) ? a : null; };
+  const __cmdEnabled = (kind) => {
+    const b = __selB(), range = b && !(b[0] === b[2] && b[1] === b[3]), host = b && __editHost(b[0]);
+    switch (kind) {
+      case 'rich': return !!host;
+      case 'edit': return !!(host || __textControl());
+      case 'richrange': return !!(host && range);
+      case 'always': case 'selectall': return true;
+      case 'unselect': return !!(range || host);
+      case 'copy': return !!range;
+      case 'cut': return !!(range && host);
+      default: return false;
+    }
+  };
+  const __styleHas = (n, t) => {
+    // Decorations and sub/sup are not inherited: any inline ancestor gives them.
+    const own = t[0] === 'font-weight' || t[0] === 'font-style';
+    for (let e = n.__ptType === ELEMENT_NODE ? n : n.__ptParent; e && e.__ptType === ELEMENT_NODE; e = e.__ptParent) {
+      if (t[1](String(__computedValue(e, t[0]) || ''))) return true;
+      if (own) return false;
+    }
+    return false;
+  };
+  const __selTexts = (b) => __rgTexts(b).filter(([n, from, to]) => to > from);
+  // 'true', 'false' or 'mixed' over the selected text; at a caret, the text it is in.
+  const __cmdState = (name) => {
+    const b = __selB();
+    if (name === 'stylewithcss') return __edit.css ? 'true' : 'false';
+    if (!b) return 'false';
+    const t = __TOGGLE[name];
+    if (t) {
+      const texts = __selTexts(b).map((x) => x[0]);
+      if (!texts.length) return __styleHas(b[0], t) ? 'true' : 'false';
+      const on = texts.filter((n) => __styleHas(n, t)).length;
+      return on === texts.length ? 'true' : on ? 'mixed' : 'false';
+    }
+    let e = b[0].__ptType === ELEMENT_NODE ? b[0] : b[0].__ptParent;
+    if (name === 'insertorderedlist' || name === 'insertunorderedlist') {
+      const tag = name === 'insertorderedlist' ? 'ol' : 'ul';
+      for (; e && e.__ptType === ELEMENT_NODE; e = e.__ptParent) if (e.__ptLocal === 'ol' || e.__ptLocal === 'ul') return e.__ptLocal === tag ? 'true' : 'false';
+      return 'false';
+    }
+    const want = { justifycenter: 'center', justifyfull: 'justify', justifyleft: 'left', justifyright: 'right' }[name];
+    if (want && e && e.__ptType === ELEMENT_NODE) {
+      const v = __computedValue(e, 'text-align');
+      return v === want || (want === 'left' && v === 'start') ? 'true' : 'false';
+    }
+    return 'false';
+  };
+  const __HAS_STATE = /^(bold|italic|underline|strikethrough|subscript|superscript|insertorderedlist|insertunorderedlist|justify(center|full|left|right))$/;
+  const __cmdValue = (name) => {
+    if (!__CMD[name] || name === 'stylewithcss') return '';
+    if (name === 'defaultparagraphseparator') return __edit.separator;
+    if (__HAS_STATE.test(name)) return __cmdState(name) === 'true' ? 'true' : 'false';
+    const b = __selB(), e = b && (b[0].__ptType === ELEMENT_NODE ? b[0] : b[0].__ptParent);
+    if (!e || e.__ptType !== ELEMENT_NODE) return '';
+    if (name === 'forecolor') return __computedValue(e, 'color');
+    if (name === 'backcolor') return __computedValue(e, 'background-color');
+    if (name === 'fontname') return __computedValue(e, 'font-family');
+    if (name === 'fontsize') {
+      const px = parseFloat(__computedValue(e, 'font-size')), steps = [10, 13, 16, 18, 24, 32, 48];
+      let k = 0;
+      while (k < 6 && px > (steps[k] + steps[k + 1]) / 2) k++;
+      return String(k + 1);
+    }
+    if (name === 'formatblock') {
+      for (let a = e, host = __editHost(e); a && a !== host && a.__ptType === ELEMENT_NODE; a = a.__ptParent) if (/^(address|article|aside|blockquote|dd|div|dl|dt|footer|h[1-6]|header|hgroup|main|nav|p|pre|section)$/.test(a.__ptLocal)) return a.__ptLocal;
+    }
+    return '';
+  };
+  const __editMake = (tag) => __docMake.call(globalThis.document, tag);
+  const __editTold = (host, type, data) => __ptSend(host, __ptTrust(new (__ptCtor('InputEvent'))('input', { bubbles: true, inputType: type, data: data === undefined ? null : data })));
+  // The selected text as whole text nodes, cut at the boundaries.
+  const __editCut = (b) => __selTexts(b).map(([n, from, to]) => {
+    if (to < n.__ptData.length) n.splitText(to);
+    return from > 0 ? n.splitText(from) : n;
+  });
+  const __editWrap = (nodes, make) => {
+    for (let i = 0; i < nodes.length;) {
+      const run = [nodes[i++]];
+      while (i < nodes.length && nodes[i].__ptParent === run[0].__ptParent && __rgIdx(nodes[i]) === __rgIdx(run[run.length - 1]) + 1) run.push(nodes[i++]);
+      const w = make();
+      __ptInsert.call(run[0].__ptParent, w, run[0]);
+      for (const n of run) __ptAdd.call(w, n);
+    }
+  };
+  // Take a node out of an ancestor, which is split around it.
+  const __editLift = (n, up) => {
+    while (n.__ptParent !== up.__ptParent) {
+      const p = n.__ptParent, g = p.__ptParent, at = __rgIdx(n);
+      const rest = __s_slice(p.__ptKids, at + 1), next = p.__ptKids.length ? g.__ptKids[__rgIdx(p) + 1] || null : null;
+      if (rest.length) { const c = __cloneOne(p); __ptInsert.call(g, c, next); for (const k of rest) __ptAdd.call(c, k); }
+      let moved = n;
+      if (p !== up) { moved = __cloneOne(p); __ptInsert.call(g, moved, g.__ptKids[__rgIdx(p) + 1] || null); __ptAdd.call(moved, n); } else __ptInsert.call(g, n, g.__ptKids[__rgIdx(p) + 1] || null);
+      if (!p.__ptKids.length) __ptDrop.call(g, p);
+      if (p === up) return;
+      n = moved;
+    }
+  };
+  const __editRestyle = (b, nodes) => {
+    if (nodes.length) { const a = nodes[0], z = nodes[nodes.length - 1]; __selPut(__rgNew(a, 0, z, z.__ptData.length), __sel.back, __sel.directed); }
+  };
+  const __editInsert = (b, nodes) => {
+    if (!(b[0] === b[2] && b[1] === b[3])) __rgContents(b, 'delete', 'execCommand');
+    if (!nodes.length) return;
+    const f = __rgFragment(globalThis.document);
+    for (const n of nodes) __ptAdd.call(f, n);
+    __rgInsert(b, f);
+    let z = nodes[nodes.length - 1];
+    const p = z.__ptType === 3 ? [z, z.__ptData.length] : [z.__ptParent, __rgIdx(z) + 1];
+    __selPut(__rgNew(p[0], p[1], p[0], p[1]), false, false);
+  };
+  const __editText = (b, text) => {
+    if (!(b[0] === b[2] && b[1] === b[3])) __rgContents(b, 'delete', 'execCommand');
+    if (b[0].__ptType === 3) {
+      const n = b[0], o = b[1] + text.length;
+      __cdReplace(n, b[1], 0, text);
+      __selPut(__rgNew(n, o, n, o), false, false);
+    } else __editInsert(b, [new Text(text)]);
+  };
+  const __editDelete = (b, fwd) => {
+    if (b[0] === b[2] && b[1] === b[3]) {
+      const flat = __flatText(__editHost(b[0])), i = __flatIndex(flat, b[0], b[1]);
+      const j = __modifyStep(flat.text, i, fwd, 'character');
+      if (i === j) return;
+      const p = __flatPoint(flat, Math.min(i, j)), q = __flatPoint(flat, Math.max(i, j));
+      b = [p[0], p[1], q[0], q[1]];
+    }
+    const at = __rgNew(b[0], b[1], b[2], b[3]);
+    __rgContents(__rgOf.get(at), 'delete', 'execCommand');
+    const c = __rgOf.get(at);
+    __selPut(__rgNew(c[0], c[1], c[0], c[1]), false, false);
+  };
+  const __editRun = (name, value) => {
+    const b = __selB(), host = b && __editHost(b[0]), doc = globalThis.document;
+    const toggle = __TOGGLE[name];
+    if (toggle) {
+      const on = __cmdState(name) === 'true', nodes = __editCut(b);
+      if (!nodes.length) return true;
+      if (!on) {
+        __editWrap(nodes.filter((n) => !__styleHas(n, toggle)), () => {
+          if (!__edit.css) return __editMake(toggle[2]);
+          const s = __editMake('span'); __ptSetA(s, 'style', toggle[0] + ': ' + { b: 'bold', i: 'italic', u: 'underline', strike: 'line-through', sub: 'sub', sup: 'super' }[toggle[2]] + ';'); return s;
+        });
+      } else {
+        for (const n of nodes) {
+          for (let e = n.__ptParent; e && e !== host; e = n.__ptParent) {
+            while (e && e !== host && !__s_includes(toggle[3], e.__ptLocal)) e = e.__ptParent;
+            if (!e || e === host) break;
+            __editLift(n, e);
+          }
+          if (__styleHas(n, toggle)) __editWrap([n], () => { const s = __editMake('span'); __ptSetA(s, 'style', toggle[0] + ': ' + toggle[4] + ';'); return s; });
+        }
+      }
+      __editRestyle(b, nodes);
+      __editTold(host, toggle[5]);
+      return true;
+    }
+    const styled = (tag, attr, val, type) => {
+      const nodes = __editCut(b);
+      __editWrap(nodes, () => { const e = __editMake(tag); __ptSetA(e, attr, val); return e; });
+      __editRestyle(b, nodes);
+      __editTold(host, type);
+      return true;
+    };
+    switch (name) {
+      case 'stylewithcss': __edit.css = __s_toLowerCase(value) !== 'false'; return true;
+      case 'usecss': __edit.css = __s_toLowerCase(value) === 'false'; return true;
+      case 'defaultparagraphseparator': { const v = __s_toLowerCase(value); if (v === 'div' || v === 'p') __edit.separator = v; return true; }
+      case 'forecolor': return __edit.css ? styled('span', 'style', 'color: ' + value + ';', 'formatFontColor') : styled('font', 'color', value, 'formatFontColor');
+      case 'fontname': return styled('font', 'face', value, 'formatFontName');
+      case 'fontsize': return styled('font', 'size', value, '');
+      case 'backcolor': case 'hilitecolor': return styled('span', 'style', 'background-color: ' + value + ';', 'formatBackColor');
+      case 'createlink': return value ? styled('a', 'href', value, 'insertLink') : false;
+      case 'unlink': case 'removeformat': {
+        const nodes = __editCut(b), off = name === 'unlink' ? ['a'] : ['b', 'strong', 'i', 'em', 'u', 'ins', 'strike', 's', 'del', 'sub', 'sup', 'font', 'big', 'small', 'tt', 'code', 'span', 'mark'];
+        for (const n of nodes) for (;;) { let e = n.__ptParent; while (e && e !== host && !__s_includes(off, e.__ptLocal)) e = e.__ptParent; if (!e || e === host) break; __editLift(n, e); }
+        __editRestyle(b, nodes);
+        __editTold(host, name === 'unlink' ? '' : 'formatRemove');
+        return true;
+      }
+      case 'inserttext': {
+        if (!host) return __insertInto(__textControl(), value);
+        __editText(b, value); __editTold(host, 'insertText', value); return true;
+      }
+      case 'inserthtml': if (!host) return false; __editInsert(b, parseFragment(value, host)); __editTold(host, ''); return true;
+      case 'inserthorizontalrule': __editInsert(b, [__editMake('hr')]); __editTold(host, 'insertHorizontalRule'); return true;
+      case 'insertimage': { const e = __editMake('img'); __ptSetA(e, 'src', value); __editInsert(b, [e]); __editTold(host, ''); return true; }
+      case 'insertlinebreak': if (!host) return false; __editInsert(b, [__editMake('br')]); __editTold(host, 'insertLineBreak'); return true;
+      case 'insertparagraph': {
+        if (!host) return false;
+        if (!(b[0] === b[2] && b[1] === b[3])) __rgContents(b, 'delete', 'execCommand');
+        let block = b[0].__ptType === ELEMENT_NODE ? b[0] : b[0].__ptParent;
+        while (block !== host && __isInlineEl(block)) block = block.__ptParent;
+        const tail = __rgContents([b[0], b[1], block, __rgLen(block)], 'extract', 'execCommand');
+        const next = block === host ? __editMake(__edit.separator) : __cloneOne(block);
+        __ptAdd.call(next, tail);
+        if (!__descText(next)) { __ptDropKids(next); __ptAdd.call(next, __editMake('br')); }
+        if (block === host) __ptAdd.call(host, next); else __ptInsert.call(block.__ptParent, next, block.__ptParent.__ptKids[__rgIdx(block) + 1] || null);
+        const at = __flatPoint(__flatText(next), 0) || [next, 0];
+        __selPut(__rgNew(at[0], at[1], at[0], at[1]), false, false);
+        __editTold(host, 'insertParagraph');
+        return true;
+      }
+      case 'delete': case 'forwarddelete':
+        if (!host) return false;
+        __editDelete(b, name !== 'delete');
+        __editTold(host, name === 'delete' ? 'deleteContentBackward' : 'deleteContentForward');
+        return true;
+      case 'selectall': {
+        const root = host || doc.body || doc.documentElement;
+        if (!root) return false;
+        __selSpan(root, 0, root, root.__ptKids.length);
+        return true;
+      }
+      case 'unselect': __selClear(); return true;
+      case 'copy': case 'cut': {
+        const ua = globalThis.navigator && navigator.userActivation;
+        if (!ua || !ua.isActive) return false;
+        const target = b[0].__ptType === ELEMENT_NODE ? b[0] : b[0].__ptParent;
+        const ok = __ptSend(target, __ptTrust(new (__ptCtor('ClipboardEvent'))(name, { bubbles: true, cancelable: true, composed: true })));
+        if (ok && name === 'cut') { __editDelete(b, true); __editTold(host, 'deleteByCut'); }
+        return true;
+      }
+      default: return false;   // enabled, but not implemented here
+    }
+  };
+  const __cmdHtml = (doc, method) => {
+    if (doc.contentType && !/^(text\/html|application\/xhtml\+xml)$/.test(doc.contentType)) {
+      throw __pt_mkErr(globalThis.DOMException || Error, "Failed to execute '" + method + "' on 'Document': " + method + ' is only supported on HTML documents.', 'InvalidStateError');
+    }
+  };
+  let __cmdRunning = false;
+  const __cmdOf = (doc, args, method) => {
+    __needArgs(args.length, 1, method, 'Document');
+    __cmdHtml(doc, method);
+    const name = __s_toLowerCase(String(args[0]));
+    return doc === globalThis.document && Object.prototype.hasOwnProperty.call(__CMD, name) ? name : '';
+  };
+  const __commandMembers = {
+    execCommand(commandId, showUI = false, value = '') {
+      const name = __cmdOf(this, arguments, 'execCommand');
+      if (__cmdRunning) return false;
+      if (name === 'inserthtml') value = __pt_ttSink('TrustedHTML', 'Document execCommand', value, "Failed to execute 'execCommand' on 'Document'");
+      if (!name || !__cmdEnabled(__CMD[name])) return false;
+      __cmdRunning = true;
+      try { return __editRun(name, String(value)); } finally { __cmdRunning = false; }
+    },
+    queryCommandEnabled(commandId) { const name = __cmdOf(this, arguments, 'queryCommandEnabled'); return !!name && __cmdEnabled(__CMD[name]); },
+    queryCommandIndeterm(commandId) { const name = __cmdOf(this, arguments, 'queryCommandIndeterm'); return !!name && __cmdState(name) === 'mixed'; },
+    queryCommandState(commandId) { const name = __cmdOf(this, arguments, 'queryCommandState'); return !!name && __cmdState(name) === 'true'; },
+    queryCommandSupported(commandId) { return __cmdOf(this, arguments, 'queryCommandSupported') !== ''; },
+    queryCommandValue(commandId) { const name = __cmdOf(this, arguments, 'queryCommandValue'); return name ? __cmdValue(name) : ''; },
+  };
+  // Put the members on Chrome's own prototypes, in the places the interface
+  // shapes already gave them.
+  var __rgReady = true;
+  const __rangesPublish = () => {
+    // The shell interfaces may come later (the environment layer calls again).
+    if (!globalThis.AbstractRange || !globalThis.StaticRange || !globalThis.Selection) return;
+    const nat = globalThis.__pt_native || ((f) => f);
+    const put = (P, members) => {
+      for (const k of Object.keys(members)) {
+        const d = Object.getOwnPropertyDescriptor(members, k);
+        if (d.get) { d.get = nat(d.get); if (d.set) d.set = nat(d.set); } else { try { Object.defineProperty(d.value, 'length', { value: (Object.getOwnPropertyDescriptor(P, k) || d).value.length, configurable: true }); } catch (e) {} d.value = nat(d.value); }
+        Object.defineProperty(P, k, d);
+      }
+    };
+    const make = (name, C) => {
+      const old = globalThis[name];
+      Object.setPrototypeOf(C, Object.getPrototypeOf(old));
+      Object.defineProperty(C, 'prototype', { value: old.prototype, writable: false });
+      for (const k of Reflect.ownKeys(old)) if (k !== 'prototype' && k !== 'name' && k !== 'length') Object.defineProperty(C, k, Object.getOwnPropertyDescriptor(old, k));
+      Object.defineProperty(old.prototype, 'constructor', { value: nat(C), writable: true, enumerable: false, configurable: true });
+      Object.defineProperty(globalThis, name, { value: C, writable: true, enumerable: false, configurable: true });
+    };
+    put(globalThis.AbstractRange.prototype, __abstractRangeMembers);
+    put(globalThis.Range.prototype, __rangeMembers);
+    put(globalThis.Selection.prototype, __selectionMembers);
+    put(Document.prototype, __commandMembers);
+    if (globalThis.SVGAElement) put(SVGAElement.prototype, { get relList() { return __tokenList(this, 'rel'); }, set relList(v) { this.relList.value = v; } });
+    const calledPlain = (name) => __pt_mkErr(TypeError, "Failed to construct '" + name + "': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+    make('Range', function Range() {
+      if (!new.target) throw calledPlain('Range');
+      return __rgKeep(Object.create(new.target.prototype), [globalThis.document, 0, globalThis.document, 0]);
+    });
+    make('StaticRange', function StaticRange(init) {
+      if (!new.target) throw calledPlain('StaticRange');
+      if (!arguments.length) throw __pt_mkErr(TypeError, "Failed to construct 'StaticRange': 1 argument required, but only 0 present.");
+      const need = (k) => { const v = init == null ? undefined : init[k]; if (v === undefined) throw __pt_mkErr(TypeError, "Failed to construct 'StaticRange': Failed to read the '" + k + "' property from 'StaticRangeInit': Required member is undefined."); return v; };
+      const ec = need('endContainer'), eo = need('endOffset'), sc = need('startContainer'), so = need('startOffset');
+      for (const n of [sc, ec]) if (n && (n.__ptType === 10 || n.__ptType === 2)) throw __pt_mkErr(globalThis.DOMException || Error, "Failed to construct 'StaticRange': Neither startContainer nor endContainer can be a DocumentType or Attribute node.", 'InvalidNodeTypeError');
+      const r = Object.create(new.target.prototype);
+      __rgStatic.set(r, [sc, __u32(so), ec, __u32(eo)]);
+      return r;
+    });
+  };
+  __rangesPublish();
+  Document.prototype.createRange = function createRange() { return __rgNew(this, 0, this, 0); };
 
   // The interface shape table puts its own `src` reflector on
   // `HTMLImageElement.prototype`, overriding ours (which issues the request).
@@ -18274,20 +19035,8 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
   class CanvasPattern {
     setTransform(m) { const p = __patVals.get(this); if (p) p.transform = m || null; }
   }
-  class Selection {
-    getRangeAt() { throw __pt_mkErr(globalThis.DOMException || Error, "Failed to execute 'getRangeAt' on 'Selection': 0 is not a valid index.", 'IndexSizeError'); }
-    removeAllRanges() {} addRange() {} removeRange() {} empty() {} collapse() {}
-    collapseToStart() {} collapseToEnd() {} extend() {} modify() {}
-    selectAllChildren() {} setBaseAndExtent() {} setPosition() {}
-    deleteFromDocument() {} containsNode() { return false; }
-    getComposedRanges() { return []; }
-    toString() { return ''; }
-  }
-  for (const [k, v] of Object.entries({
-    anchorNode: null, anchorOffset: 0, focusNode: null, focusOffset: 0,
-    baseNode: null, baseOffset: 0, extentNode: null, extentOffset: 0,
-    isCollapsed: true, rangeCount: 0, type: 'None', direction: 'none',
-  })) Object.defineProperty(Selection.prototype, k, { get: () => v, configurable: true });
+  // Members come from `__selectionMembers` once the interface has its shape.
+  class Selection {}
   for (const [C, n] of [[CanvasGradient, 'CanvasGradient'], [CanvasPattern, 'CanvasPattern'],
                         [Selection, 'Selection']]) {
     try { Object.defineProperty(C.prototype, Symbol.toStringTag, { value: n, configurable: true }); } catch (e) {}
@@ -18304,7 +19053,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
     return p;
   };
   {
-    const sel = Object.create(Selection.prototype);
+    const sel = __sel.object = Object.create(Selection.prototype);
     globalThis.getSelection = globalThis.__pt_native
       ? __pt_native(function getSelection() { return sel; })
       : function getSelection() { return sel; };
