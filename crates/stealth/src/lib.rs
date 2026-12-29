@@ -10732,6 +10732,7 @@ const FETCH_TEMPLATE: &str = r#"(() => {
         // tell. Custom properties (`--x`) are always accepted.
         const known = (n) => (__s_lastIndexOf(String(n), '--', 0) === 0
           || (globalThis.__pt_cssKnown ? __pt_cssKnown(n) : /^[-a-zA-Z]+$/.test(n)));
+        if (b !== undefined && globalThis.__pt_cssSupports) return __pt_cssSupports(String(a), String(b));
         if (b !== undefined) return /^[-a-zA-Z]+$/.test(String(a)) && String(b).length > 0 && known(a);
         // A condition (`(display: grid) and selector(:has(a))`), else a bare
         // declaration taken as one in parentheses.

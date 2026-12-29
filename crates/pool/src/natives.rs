@@ -89,6 +89,9 @@ pub fn install(scope: &mut v8::PinScope) {
     bind(scope, "__pt_rtcPoll", rtc_poll);
     bind(scope, "__pt_focusSeq", focus_seq);
     bind(scope, "__pt_callerWindow", caller_window);
+    bind(scope, "__pt_undetectable", undetectable);
+    let raw: v8::FunctionCallback = v8::MapFnTo::map_fn_to(call_item);
+    note_ref(raw as usize);
 
     // Optional real 2D rasterization (the `render` feature). Their presence is the
     // signal the JS canvas checks to use real pixels instead of synthesis.
@@ -1514,6 +1517,35 @@ pub fn external_refs() -> std::borrow::Cow<'static, [v8::ExternalReference]> {
         RefsSlice(Box::leak(list.into_boxed_slice()))
     });
     std::borrow::Cow::Borrowed(v.0)
+}
+
+extern "C" {
+    // The binding crate leaves this one out; the method is in the V8 library.
+    #[cfg_attr(not(target_env = "msvc"), link_name = "_ZN2v814ObjectTemplate18MarkAsUndetectableEv")]
+    #[cfg_attr(target_env = "msvc", link_name = "?MarkAsUndetectable@ObjectTemplate@v8@@QEAAXXZ")]
+    fn mark_as_undetectable(this: *const v8::ObjectTemplate);
+}
+
+/// `__pt_undetectable()`: an object whose `typeof` is "undefined" and that
+/// equals null, which is what `document.all` is. Calling it is `item()`.
+fn undetectable(scope: &mut v8::PinScope, _args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+    let t = v8::ObjectTemplate::new(scope);
+    t.set_call_as_function_handler(call_item, None);
+    unsafe { mark_as_undetectable(&*t) };
+    if let Some(o) = t.new_instance(scope) {
+        rv.set(o.into());
+    }
+}
+
+fn call_item(scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+    let this = args.this();
+    let Some(key) = v8::String::new(scope, "item") else { return };
+    let Some(f) = this.get(scope, key.into()) else { return };
+    if let Ok(f) = v8::Local::<v8::Function>::try_from(f) {
+        if let Some(v) = f.call(scope, this.into(), &[args.get(0)]) {
+            rv.set(v);
+        }
+    }
 }
 
 /// `__pt_focusSeq()`: a number that grows with every call, in every context

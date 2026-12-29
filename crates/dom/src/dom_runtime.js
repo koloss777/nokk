@@ -542,8 +542,9 @@
   // `document.all` is an HTMLAllCollection: HTMLCollection's members on its
   // own interface (swapping the prototype afterwards lost `length` and `item`).
   const __allProto = {
-    get length() { return this.__ptLen | 0; },
+    get length() { if (this.__ptFind) __liveFill(this); return this.__ptLen | 0; },
     item(i) {
+      if (this.__ptFind) __liveFill(this);
       if (i === undefined) return null;
       const n = String(i);
       if (/^\d+$/.test(n)) return this[+n] != null ? this[+n] : null;
@@ -562,10 +563,16 @@
   Object.defineProperty(__allProto, Symbol.toStringTag, { value: 'HTMLAllCollection', configurable: true });
   Object.defineProperty(__allProto, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
 
-  function __allCollection(arr) {
-    const list = Object.create(__link('HTMLAllCollection', __allProto));
-    for (let i = 0; i < arr.length; i++) list[i] = arr[i];
-    Object.defineProperty(list, '__ptLen', { value: arr.length, enumerable: false, configurable: true });
+  // One live object per document, "undetectable" where V8 can make it so.
+  function __allCollection(doc) {
+    let list = doc.__ptAll;
+    if (list === undefined) {
+      const proto = __link('HTMLAllCollection', __allProto);
+      list = typeof __pt_undetectable === 'function' ? Object.setPrototypeOf(__pt_undetectable(), proto) : Object.create(proto);
+      Object.defineProperty(list, '__ptFind', { value: () => collect(doc, () => true), enumerable: false });
+      Object.defineProperty(doc, '__ptAll', { value: list, enumerable: false });
+    }
+    __liveFill(list);
     return list;
   }
 
@@ -3545,11 +3552,10 @@
       Object.defineProperty(this, '__ptImpl', { value: impl, configurable: true });
       return impl;
     }
-    // `document.all`: all elements in tree order. Chrome's is "undetectable"
-    // (typeof undefined), which V8 does not give us, but indexing works.
+    // `document.all`: all elements in tree order.
     // Light tree only: shadow roots are excluded (the widget frame gave 96
     // elements vs Chrome's 12).
-    get all() { return __allCollection(collect(this, () => true)); }
+    get all() { return __allCollection(this); }
     get applets() { return __collection([]); }
     // The whole stack under the point, from the deepest to `<html>`.
     elementsFromPoint(x, y) {
@@ -5471,6 +5477,258 @@
     if (!m.__ptImp) { try { Object.defineProperty(m, '__ptImp', { value: new Set(), enumerable: false, configurable: true }); } catch (e) { return new Set(); } }
     return m.__ptImp;
   };
+  // What the parser of Chrome 151 accepts, by property. The first table is its
+  // list of keyword-only properties. A property not covered here passes.
+  const __CSS_KEYWORD_ONLY = new Map();
+  for (const [names, values] of [
+    ['-webkit-box-align', 'baseline center end start stretch'],
+    ['-webkit-box-direction', 'normal reverse'],
+    ['-webkit-box-orient', 'block-axis horizontal inline-axis vertical'],
+    ['-webkit-box-pack', 'center end justify start'],
+    ['-webkit-font-smoothing', 'antialiased auto none subpixel-antialiased'],
+    ['-webkit-line-break', 'after-white-space auto loose normal strict'],
+    ['-webkit-rtl-ordering', 'logical visual'],
+    ['-webkit-ruby-position', 'after before'],
+    ['-webkit-text-combine', 'horizontal none'],
+    ['-webkit-text-orientation', 'sideways sideways-right upright vertical-right'],
+    ['-webkit-text-security', 'circle disc none square'],
+    ['-webkit-user-drag', 'auto element none'],
+    ['-webkit-user-modify', 'read-only read-write read-write-plaintext-only'],
+    ['-webkit-writing-mode', 'horizontal-tb vertical-lr vertical-rl'],
+    ['alignment-baseline', 'after-edge alphabetic auto baseline before-edge central hanging ideographic mathematical middle text-after-edge text-before-edge'],
+    ['all', ''],
+    ['app-region', 'drag no-drag none'],
+    ['appearance', 'auto base base-select button checkbox listbox menulist menulist-button meter none progress-bar radio searchfield slider-vertical textarea textfield'],
+    ['backface-visibility', 'hidden visible'],
+    ['baseline-source', 'auto first last'],
+    ['block-ellipsis', 'ellipsis no-ellipsis'],
+    ['border-collapse', 'collapse separate'],
+    ['border-block-end-style border-block-start-style border-bottom-style border-inline-end-style border-inline-start-style border-left-style border-right-style border-top-style', 'dashed dotted double groove hidden inset none outset ridge solid'],
+    ['-webkit-box-decoration-break box-decoration-break', 'clone slice'],
+    ['box-sizing', 'border-box content-box'],
+    ['break-after break-before', 'auto avoid avoid-column avoid-page column left page recto right verso'],
+    ['break-inside', 'auto avoid avoid-column avoid-page'],
+    ['buffered-rendering', 'auto dynamic static'],
+    ['caption-side', 'bottom top'],
+    ['caret-animation', 'auto manual'],
+    ['caret-shape', 'auto bar block underscore'],
+    ['clear', 'both inline-end inline-start left none right'],
+    ['clip-rule fill-rule', 'evenodd nonzero'],
+    ['color-interpolation color-interpolation-filters', 'auto linearrgb srgb'],
+    ['color-rendering', 'auto optimizequality optimizespeed'],
+    ['column-fill', 'auto balance'],
+    ['column-rule-break row-rule-break', 'intersection none normal'],
+    ['column-rule-visibility-items row-rule-visibility-items', 'all around between normal'],
+    ['column-span text-combine-upright view-transition-scope', 'all none'],
+    ['column-wrap', 'auto nowrap wrap'],
+    ['content-visibility', 'auto hidden visible'],
+    ['continue', '-webkit-legacy collapse normal'],
+    ['direction', 'ltr rtl'],
+    ['dominant-baseline', 'alphabetic auto central hanging ideographic mathematical middle no-change reset-size text-after-edge text-before-edge use-script'],
+    ['empty-cells', 'hide show'],
+    ['field-sizing', 'content fixed'],
+    ['flex-direction', 'column column-reverse row row-reverse'],
+    ['float', 'inline-end inline-start left none right'],
+    ['font-kerning', 'auto none normal'],
+    ['font-variant-emoji', 'emoji normal text unicode'],
+    ['font-variant-position', 'normal sub super'],
+    ['forced-color-adjust', 'auto none preserve-parent-color'],
+    ['frame-sizing', 'auto content-block-size content-height content-inline-size content-width'],
+    ['grid-lanes-pack', 'dense normal'],
+    ['hyphens', 'auto manual none'],
+    ['image-animation', 'normal paused running stopped'],
+    ['image-rendering', '-webkit-optimize-contrast auto crisp-edges pixelated'],
+    ['interactivity', 'auto inert'],
+    ['interpolate-size', 'allow-keywords numeric-only'],
+    ['isolation', 'auto isolate'],
+    ['line-break', 'anywhere auto loose normal strict'],
+    ['list-style-position', 'inside outside'],
+    ['mask-type', 'alpha luminance'],
+    ['math-shift math-style', 'compact normal'],
+    ['mix-blend-mode', 'color color-burn color-dodge darken difference exclusion hard-light hue lighten luminosity multiply normal overlay plus-lighter saturation screen soft-light'],
+    ['object-fit', 'contain cover fill none scale-down'],
+    ['outline-style', 'auto dashed dotted double groove inset none outset ridge solid'],
+    ['overflow-anchor', 'auto none visible'],
+    ['overflow-block overflow-inline overflow-x overflow-y', 'auto clip hidden overlay scroll visible'],
+    ['overflow-wrap', 'anywhere break-word normal'],
+    ['overscroll-behavior-block overscroll-behavior-inline overscroll-behavior-x overscroll-behavior-y', 'auto chain contain none'],
+    ['page-margin-safety', 'add clamp none'],
+    ['page-orientation', 'rotate-left rotate-right upright'],
+    ['pointer-events', 'all auto bounding-box fill none painted stroke visible visiblefill visiblepainted visiblestroke'],
+    ['position', 'absolute fixed relative static sticky'],
+    ['position-try-order', 'most-block-size most-height most-inline-size most-width normal'],
+    ['print-color-adjust', 'economy exact'],
+    ['reading-flow', 'flex-flow flex-visual grid-columns grid-order grid-rows normal source-order'],
+    ['resize', 'auto block both horizontal inline none vertical'],
+    ['ruby-align', 'center space-around space-between start'],
+    ['rule-overlap', 'column-over-row row-over-column'],
+    ['font-optical-sizing font-synthesis-small-caps font-synthesis-style font-synthesis-weight overlay scroll-axis-lock scroll-target-group', 'auto none'],
+    ['scroll-behavior', 'auto smooth'],
+    ['scroll-initial-target', 'nearest none'],
+    ['scroll-snap-stop', 'always normal'],
+    ['scrollbar-width', 'auto none thin'],
+    ['shape-rendering', 'auto crispedges geometricprecision optimizespeed'],
+    ['speak', 'digits literal-punctuation no-punctuation none normal spell-out'],
+    ['stroke-linecap', 'butt round square'],
+    ['stroke-linejoin', 'bevel miter round'],
+    ['table-layout', 'auto fixed'],
+    ['text-align', '-webkit-auto -webkit-center -webkit-left -webkit-match-parent -webkit-right center end justify left match-parent right start'],
+    ['text-align-last', 'auto center end justify left match-parent right start'],
+    ['text-anchor', 'end middle start'],
+    ['text-autospace', 'no-autospace normal'],
+    ['text-box-trim', 'none trim-both trim-end trim-start'],
+    ['text-decoration-skip-ink', 'all auto none'],
+    ['text-decoration-style', 'dashed dotted double solid wavy'],
+    ['text-orientation', 'mixed sideways sideways-right upright'],
+    ['text-rendering', 'auto geometricprecision optimizelegibility optimizespeed'],
+    ['text-spacing-trim', 'normal space-all space-first trim-start'],
+    ['text-wrap-mode', 'nowrap wrap'],
+    ['text-wrap-style', 'auto balance pretty stable'],
+    ['transform-box', 'border-box content-box fill-box stroke-box view-box'],
+    ['transform-style', 'flat preserve-3d'],
+    ['unicode-bidi', '-webkit-isolate -webkit-isolate-override -webkit-plaintext bidi-override embed isolate isolate-override normal plaintext'],
+    ['user-select', 'all auto contain none text'],
+    ['vector-effect', 'non-scaling-stroke none'],
+    ['visibility', 'collapse hidden visible'],
+    ['white-space-collapse', 'break-spaces collapse preserve preserve-breaks'],
+    ['word-break', 'auto-phrase break-all break-word keep-all normal'],
+    ['writing-mode', 'horizontal-tb lr lr-tb rl rl-tb sideways-lr sideways-rl tb tb-rl vertical-lr vertical-rl'],
+  ]) { const set = new Set(__s_split(values, ' ')); for (const n of __s_split(names, ' ')) __CSS_KEYWORD_ONLY.set(n, set); }
+  const __words = (s) => new Set(__s_split(s, ' '));
+  const __CSS_WIDE = __words('inherit initial unset revert revert-layer');
+  const __CSS_DISPLAY = __words('inline block list-item inline-block table inline-table table-row-group table-header-group table-footer-group table-row table-column-group table-column table-cell table-caption -webkit-box -webkit-inline-box -webkit-flex -webkit-inline-flex flex inline-flex grid inline-grid grid-lanes inline-grid-lanes contents flow-root flow none math ruby ruby-text');
+  const __CSS_SYSTEM_COLORS = __words('transparent currentcolor accentcolor accentcolortext activetext buttonborder buttonface buttontext canvas canvastext field fieldtext graytext highlight highlighttext linktext mark marktext selecteditem selecteditemtext visitedtext activeborder activecaption appworkspace background buttonhighlight buttonshadow captiontext inactiveborder inactivecaption inactivecaptiontext infobackground infotext menu menutext scrollbar threeddarkshadow threedface threedhighlight threedlightshadow threedshadow window windowframe windowtext -webkit-activelink -webkit-link -webkit-focus-ring-color -webkit-text');
+  const __CSS_SIZE_WORDS = 'min-content max-content fit-content stretch intrinsic min-intrinsic -webkit-fill-available -webkit-fit-content -webkit-min-content -webkit-max-content';
+  const __CSS_BORDER_STYLES = __CSS_KEYWORD_ONLY.get('border-top-style');
+  const __NO_WORDS = new Set();
+  const __CSS_LENGTH_RE = /^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(%|px|em|rem|ex|rex|ch|rch|ic|ric|cap|rcap|lh|rlh|in|cm|mm|q|pt|pc|[sld]?v(?:w|h|i|b|min|max)|cq(?:w|h|i|b|min|max))?$/;
+  const __CSS_NUMBER_RE = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/;
+  const __CSS_MATH_RE = /^-?(?:-webkit-)?(?:calc|min|max|clamp|round|mod|rem|sin|cos|tan|asin|acos|atan|atan2|pow|sqrt|hypot|log|exp|abs|sign|progress|calc-size|anchor|anchor-size|fit-content|sibling-index|sibling-count|random)\(.*\)$/s;
+  const __CSS_COLOR_FN_RE = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark|contrast-color|alpha|-internal-[\w-]+)\([^]*\S[^]*\)$/;
+  // Split at top-level spaces (and slashes or commas when asked for).
+  function __cssSplitTop(v, sep) {
+    const out = [];
+    let depth = 0, q = null, from = 0;
+    for (let i = 0; i < v.length; i++) {
+      const c = v[i];
+      if (q) { if (c === '\\') i++; else if (c === q) q = null; continue; }
+      if (c === '"' || c === "'") q = c;
+      else if (c === '(') depth++;
+      else if (c === ')') depth--;
+      else if (depth === 0 && (sep === ' ' ? /\s/.test(c) : c === sep)) { if (sep !== ' ' || i > from) out.push(__s_trim(__s_slice(v, from, i))); from = i + 1; }
+    }
+    if (sep !== ' ' || from < v.length) out.push(__s_trim(__s_slice(v, from)));
+    return out;
+  }
+  const __cssIsColor = (v) => __CSS_NAMED_COLORS.has(v) || __CSS_SYSTEM_COLORS.has(v)
+    || (v[0] === '#' ? /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/.test(v) : __CSS_COLOR_FN_RE.test(v));
+  // `quirk`: a bare number is pixels in a quirks-mode document.
+  function __cssIsLength(v, words, negative, percent, quirk) {
+    if (words.has(v)) return true;
+    const m = __CSS_LENGTH_RE.exec(v);
+    if (!m) return __CSS_MATH_RE.test(v);
+    const n = +m[1];
+    if (!negative && n < 0) return false;
+    if (m[2] === undefined) return n === 0 || quirk;
+    return percent || m[2] !== '%';
+  }
+  const __cssIsNumber = (v, min, integer) => (__CSS_NUMBER_RE.test(v) ? +v >= min && (!integer || /^[-+]?\d+$/.test(v)) : __CSS_MATH_RE.test(v));
+  const __CSS_CHECKS = new Map();
+  {
+    const add = (names, f) => { for (const n of __s_split(names, ' ')) __CSS_CHECKS.set(n, f); };
+    const AUTO = __words('auto'), NORMAL = __words('normal'), NONE = __words('none'), LINE = __words('thin medium thick');
+    const len = (names, words, negative, percent) => { const w = words ? __words(words) : __NO_WORDS; add(names, (v, q) => __cssIsLength(v, w, negative, percent, q)); };
+    len('width height inline-size block-size min-width min-height min-inline-size min-block-size', 'auto ' + __CSS_SIZE_WORDS, false, true);
+    len('max-width max-height max-inline-size max-block-size', 'none ' + __CSS_SIZE_WORDS, false, true);
+    const box = ['top', 'right', 'bottom', 'left', 'block-start', 'block-end', 'inline-start', 'inline-end'];
+    len(box.map((s) => 'padding-' + s).join(' '), '', false, true);
+    len(box.map((s) => 'margin-' + s).join(' ') + ' top right bottom left inset-block-start inset-block-end inset-inline-start inset-inline-end', 'auto', true, true);
+    len('font-size', 'xx-small x-small small medium large x-large xx-large xxx-large -webkit-xxx-large smaller larger math', false, true);
+    len('letter-spacing word-spacing', 'normal', true, true);
+    const many = (one, max) => (v, q) => { const p = __cssSplitTop(v, ' '); return p.length <= max && p.every((x) => one(x, q)); };
+    const padding = __CSS_CHECKS.get('padding-top'), margin = __CSS_CHECKS.get('margin-top');
+    add('padding', many(padding, 4)); add('padding-block padding-inline', many(padding, 2));
+    add('margin inset', many(margin, 4)); add('margin-block margin-inline inset-block inset-inline', many(margin, 2));
+    const line = (v, q) => __cssIsLength(v, LINE, false, false, q);
+    add(box.map((s) => 'border-' + s + '-width').join(' ') + ' outline-width column-rule-width -webkit-text-stroke-width', line);
+    add('border-width', many(line, 4)); add('border-block-width border-inline-width', many(line, 2));
+    const style = (v) => __CSS_BORDER_STYLES.has(v);
+    add('border-style', many(style, 4)); add('border-block-style border-inline-style', many(style, 2));
+    const color = (v, q) => __cssIsColor(v) || (q && /^(?:[0-9a-f]{3}|[0-9a-f]{6})$/.test(v));
+    add('color background-color outline-color flood-color lighting-color stop-color text-decoration-color text-emphasis-color -webkit-text-fill-color -webkit-text-stroke-color column-rule-color ' + box.map((s) => 'border-' + s + '-color').join(' '), color);
+    add('border-color', many(color, 4)); add('border-block-color border-inline-color', many(color, 2));
+    add('caret-color accent-color', (v) => v === 'auto' || __cssIsColor(v));
+    const edge = (v, q, outline) => {
+      const p = __cssSplitTop(v, ' ');
+      let w = 0, s = 0, c = 0;
+      for (const x of p) {
+        if (!s && (style(x) || (outline && x === 'auto'))) s = 1;
+        else if (!w && line(x, false)) w = 1;
+        else if (!c && color(x, q)) c = 1;
+        else return false;
+      }
+      return p.length > 0;
+    };
+    add('border border-block border-inline column-rule ' + box.map((s) => 'border-' + s).join(' '), (v, q) => edge(v, q, false));
+    add('outline', (v, q) => edge(v, q, true));
+    const overflow = __CSS_KEYWORD_ONLY.get('overflow-x'), overscroll = __CSS_KEYWORD_ONLY.get('overscroll-behavior-x');
+    add('overflow', many((v) => overflow.has(v), 2)); add('overscroll-behavior', many((v) => overscroll.has(v), 2));
+    const inner = 'flow flow-root table flex grid ruby math grid-lanes';
+    const outerSet = __words('block inline'), innerSet = __words(inner);
+    add('display', (v) => {
+      if (__CSS_DISPLAY.has(v)) return true;
+      const p = __cssSplitTop(v, ' ');
+      if (p.length < 2 || p.length > 3) return false;
+      const o = p.filter((x) => outerSet.has(x)).length, n = p.filter((x) => innerSet.has(x)), l = p.filter((x) => x === 'list-item').length;
+      return o + n.length + l === p.length && o <= 1 && n.length <= 1 && l <= 1 && (!l || !n.length || /^flow/.test(n[0]));
+    });
+    add('opacity fill-opacity stroke-opacity stop-opacity flood-opacity', (v) => (/%$/.test(v) ? __CSS_LENGTH_RE.test(v) : __cssIsNumber(v, -Infinity, false)));
+    add('z-index', (v) => v === 'auto' || __cssIsNumber(v, -Infinity, true));
+    add('order', (v) => __cssIsNumber(v, -Infinity, true));
+    add('orphans widows', (v) => __cssIsNumber(v, 1, true));
+    add('flex-grow flex-shrink', (v) => __cssIsNumber(v, 0, false));
+    add('column-count', (v) => v === 'auto' || __cssIsNumber(v, 1, true));
+    const weights = __words('normal bold bolder lighter');
+    add('font-weight', (v) => weights.has(v) || (__cssIsNumber(v, 1, false) && !(+v > 1000)));
+    add('line-height', (v) => (__CSS_NUMBER_RE.test(v) ? +v >= 0 : __cssIsLength(v, NORMAL, false, true, false)));
+    const valign = __words('baseline sub super text-top text-bottom middle top bottom -webkit-baseline-middle');
+    add('vertical-align', (v, q) => __cssIsLength(v, valign, true, true, q));
+    const cases = __words('capitalize uppercase lowercase full-width full-size-kana math-auto');
+    add('text-transform', (v) => v === 'none' || many((x) => cases.has(x), 3)(v));
+    const lines = __words('underline overline line-through blink');
+    const lineWords = __words('none spelling-error grammar-error');
+    add('text-decoration-line', (v) => { const p = __cssSplitTop(v, ' '); return (p.length === 1 && lineWords.has(v)) || (new Set(p).size === p.length && p.every((x) => lines.has(x))); });
+    const spaces = __words('normal pre pre-wrap pre-line nowrap break-spaces collapse preserve preserve-breaks wrap');
+    add('white-space', many((v) => spaces.has(v), 2));
+    const cursors = __words('auto default none context-menu help pointer progress wait cell crosshair text vertical-text alias copy move no-drop not-allowed grab grabbing e-resize n-resize ne-resize nw-resize s-resize se-resize sw-resize w-resize ew-resize ns-resize nesw-resize nwse-resize col-resize row-resize all-scroll zoom-in zoom-out hand -webkit-grab -webkit-grabbing -webkit-zoom-in -webkit-zoom-out');
+    add('cursor', (v) => cursors.has(__cssSplitTop(v, ',').pop()));
+    const wraps = __words('nowrap wrap wrap-reverse balance'), dirs = __CSS_KEYWORD_ONLY.get('flex-direction');
+    add('flex-wrap', many((v) => wraps.has(v), 2));
+    add('flex-flow', (v) => { const p = __cssSplitTop(v, ' '); return p.filter((x) => dirs.has(x)).length <= 1 && p.every((x) => wraps.has(x) || dirs.has(x)); });
+    const transforms = /^(?:matrix|matrix3d|perspective|rotate|rotatex|rotatey|rotatez|rotate3d|scale|scalex|scaley|scalez|scale3d|skew|skewx|skewy|translate|translatex|translatey|translatez|translate3d)\([^]*\S[^]*\)$/;
+    // Adjacent functions need no space between them.
+    add('transform', (v) => v === 'none' || __cssSplitTop(__s_replace(v, /\)(?=[a-z])/g, ') '), ' ').every((x) => transforms.test(__s_replace(x, /\s+\(/, '('))));
+    const time = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?m?s$/;
+    add('transition-duration', (v) => __cssSplitTop(v, ',').every((x) => (time.test(x) && x[0] !== '-') || __CSS_MATH_RE.test(x)));
+    add('animation-duration', (v) => __cssSplitTop(v, ',').every((x) => x === 'auto' || (time.test(x) && x[0] !== '-') || __CSS_MATH_RE.test(x)));
+    add('transition-delay animation-delay', (v) => __cssSplitTop(v, ',').every((x) => time.test(x) || __CSS_MATH_RE.test(x)));
+  }
+  function __cssRejects(prop, raw, quirk) {
+    let set = __CSS_KEYWORD_ONLY.get(prop), check = set ? null : __CSS_CHECKS.get(prop);
+    if (!set && !check && __s_startsWith(prop, '-webkit-')) {
+      const plain = __s_slice(prop, 8);
+      set = __CSS_KEYWORD_ONLY.get(plain); check = set ? null : __CSS_CHECKS.get(plain);
+    }
+    if (!set && !check) return false;
+    let v = __s_toLowerCase(__s_trim(raw));
+    if (set ? set.has(v) : __CSS_WIDE.has(v)) return false;
+    if (__CSS_WIDE.has(v)) return false;
+    // Escapes, and functions that are resolved when the value is used.
+    if (/\\|\b(?:var|env|attr|if|inherit)\(|--[\w-]*\(|-internal-/.test(v)) return false;
+    if (__s_indexOf(v, '/*') >= 0) v = __s_trim(__s_replace(v, /\/\*[^]*?(?:\*\/|$)/g, ' '));
+    if (set) return !set.has(v);
+    return v === '' || !check(v, quirk);
+  }
   // A `!` left in a value once `!important` is cut (`0 !important
   // !important`) makes the declaration invalid; quoted text may hold one.
   function __cssStrayBang(prop, v) {
@@ -5482,8 +5740,9 @@
   function __cssInvalid(prop, v) {
     if (__cssStrayBang(prop, v)) return true;
     if (prop === 'list-style') return __s_indexOf(v, 'var(') < 0 && !__listStyleParts(v);
-    return false;
+    return __cssRejects(prop, v, __cssQuirks());
   }
+  const __cssQuirks = () => { const d = globalThis.document; return !!d && d.compatMode === 'BackCompat'; };
   const __cssImportantIn = (v) => typeof v === 'string' && /!\s*important\s*$/i.test(v);
   // The exact value is kept next to the printed one: Chrome stores the parsed
   // number and only prints six digits. Layout and text scaling use the exact
@@ -12488,7 +12747,6 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
   // An @supports condition (CSS Conditional 4): `not`, `and`, `or` (not
   // mixed), parentheses, a declaration of a property the engine knows,
   // `selector()`, `font-tech()`, `font-format()`; anything else is false.
-  // Values are not checked yet: `(display: foo)` passes.
   const __FONT_TECH = new Set(['features-opentype', 'features-aat', 'features-graphite', 'color-colrv0', 'color-colrv1', 'color-svg', 'color-sbix', 'color-cbdt', 'variations', 'palettes', 'incremental']);
   const __FONT_FORMAT = new Set(['collection', 'embedded-opentype', 'opentype', 'svg', 'truetype', 'woff', 'woff2']);
   function __supportsCond(text) {
@@ -12528,8 +12786,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       }
       const d = /^(--[\w-]*|-?[A-Za-z][\w-]*)\s*:\s*([\s\S]*?)\s*(!\s*important)?$/i.exec(inner);
       if (!d || !d[2]) return false;
-      const name = d[1];
-      return __s_lastIndexOf(name, '--', 0) === 0 || (typeof globalThis.__pt_cssKnown === 'function' && globalThis.__pt_cssKnown(name));
+      return __pt_cssSupports(d[1], d[2]);
     };
     if (words.length === 1 && words[0][0] === 0 && words[0][1] === 'not' && parts.length === 1) return !one(parts[0]);
     if (words.length !== parts.length - 1) return null;
@@ -16575,6 +16832,16 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
     }
     Object.defineProperty(globalThis, '__pt_cssKnown', {
       value: (name) => known.has(__s_toLowerCase(__s_trim(String(name)))),
+      enumerable: false, configurable: true, writable: true,
+    });
+    // Whether Chrome would take this declaration, in standards mode.
+    Object.defineProperty(globalThis, '__pt_cssSupports', {
+      value: (name, value) => {
+        if (__s_lastIndexOf(name, '--', 0) === 0) return true;
+        const k = __s_toLowerCase(name);
+        return known.has(k) && __s_trim(value) !== '' && !__cssStrayBang(k, value) && !__cssRejects(k, value, false)
+          && !(k === 'list-style' && __s_indexOf(value, 'var(') < 0 && !__listStyleParts(value));
+      },
       enumerable: false, configurable: true, writable: true,
     });
   } catch (e) {}

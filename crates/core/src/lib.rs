@@ -14878,6 +14878,61 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
         );
     }
 
+    /// Values the CSS parser of Chrome 151 rejects are dropped everywhere.
+    #[tokio::test]
+    async fn invalid_css_values_are_dropped() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", "<!doctype html><style>p { display: flex; display: foo; color: red; color: nope }</style><body><p style='width: 5px; width: abc; height: 7'></p></body>").await.unwrap();
+        let out = ctx
+            .evaluate(
+                r#"(() => {
+                  const p = document.querySelector('p'), d = document.createElement('div'), bad = [], cs = getComputedStyle(p);
+                  const check = (k, v, want) => {
+                    d.style.cssText = ''; d.style.setProperty(k, v);
+                    const got = [d.style.getPropertyValue(k) !== '', CSS.supports(k, v), CSS.supports('(' + k + ':' + v + ')')];
+                    if (got.some((g) => g !== want)) bad.push(k + ':' + v + ' ' + got);
+                  };
+                  for (const [k, v] of [['display', 'invalid'], ['display', 'block inline'], ['position', 'foo'], ['color', 'notacolor'], ['color', '#12345'],
+                    ['width', 'abc'], ['width', '10'], ['width', '-1px'], ['max-width', 'auto'], ['opacity', 'x'], ['z-index', '1.5'], ['cursor', 'nope'],
+                    ['font-weight', '1001'], ['transform', 'foo'], ['margin', '1px 2px 3px 4px 5px'], ['border', '1px 2px solid'], ['transition-duration', '-1s']]) check(k, v, false);
+                  for (const [k, v] of [['display', 'INLINE-block'], ['display', 'inline flow-root'], ['color', 'rgb(1 2 3 / .5)'], ['color', 'var(--x)'], ['width', 'calc(1px + 2%)'],
+                    ['width', '0'], ['width', 'fit-content'], ['margin', '-1px auto'], ['top', '1e2px'], ['border', 'solid 1px red'], ['outline', 'auto'], ['border', '0'],
+                    ['cursor', 'url(a.png) 1 2, pointer'], ['transform', 'translate(1px) rotate(3deg)'], ['transform', 'scale(1)rotate(3deg)'], ['z-index', '-1'], ['line-height', '1.5'],
+                    ['overflow', 'hidden auto'], ['transition-duration', '.2s, 100ms'], ['image-rendering', 'crisp-edges'], ['float', 'inherit'], ['-webkit-user-select', 'none'], ['--a', 'b']]) check(k, v, true);
+                  return [cs.display, cs.color, p.style.cssText, ...bad].join('|');
+                })()"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(out, serde_json::json!("flex|rgb(255, 0, 0)|width: 5px;"));
+    }
+
+    /// `document.all` is the one object that hides from `typeof` and `==`.
+    #[tokio::test]
+    async fn document_all_is_undetectable() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", "<!doctype html><body><p id=a></p></body>").await.unwrap();
+        let out = ctx
+            .evaluate(
+                r#"(() => {
+                  const a = document.all, p = document.getElementById('a'), n = a.length;
+                  document.body.append(document.createElement('b'));
+                  return [typeof a, a == null, a === undefined, !a, a === document.all, a.length - n, a('a') === p, a(3) === p, a[3] === p,
+                    a.item('a') === p, a() === null, a('zz') === null, a.constructor.name, Object.prototype.toString.call(a), a instanceof HTMLAllCollection].join();
+                })()"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            serde_json::json!("undefined,true,false,true,true,1,true,true,true,true,true,true,HTMLAllCollection,[object HTMLAllCollection],true")
+        );
+    }
+
     /// DOM behaviour Cloudflare's widget probes one line at a time (its answers in
     /// Chrome 151 are all "yes").
     #[tokio::test]
