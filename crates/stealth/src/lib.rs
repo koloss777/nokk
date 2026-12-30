@@ -3803,6 +3803,64 @@ const BASE64_RESTORE: &str = r#"(() => {
   } }).fromHex);
 })();"#;
 
+/// Window attributes as Chrome has them: accessors with native getters, not
+/// plain values. What the engine changes later goes through `__pt_winPut`.
+pub fn window_attributes_script() -> &'static str {
+    r#"(() => {
+  if (typeof globalThis.importScripts === 'function') return;
+  const nat = globalThis.__pt_native || ((f) => f);
+  const def = Object.defineProperty, gopd = globalThis.__pt_rawGOPD || Object.getOwnPropertyDescriptor, names = globalThis.__pt_rawGOPN || Object.getOwnPropertyNames;
+  const RO = 'window document top customElements history closed frameElement navigator originAgentCluster styleMedia credentialless fence crashReport isSecureContext crossOriginIsolated trustedTypes crypto indexedDB localStorage sessionStorage cookieStore caches documentPictureInPicture sharedStorage launchQueue speechSynthesis'.split(' ');
+  const RP = 'self navigation locationbar menubar personalbar scrollbars statusbar toolbar frames length parent origin external screen innerWidth innerHeight scrollX pageXOffset scrollY pageYOffset visualViewport viewport screenX screenY screenLeft screenTop outerWidth outerHeight devicePixelRatio event clientInformation offscreenBuffering performance scheduler'.split(' ');
+  const RW = ['name', 'status', 'opener'];
+  const store = Object.create(null), ours = new WeakSet(), live = Object.create(null);
+  try { def(globalThis, '__pt_winStore', { value: store, configurable: true, enumerable: false }); } catch (e) {}
+  // The window a getter was called on: none given means this one, another
+  // window answers for itself.
+  const of = (t) => {
+    if (t === undefined || t === null || t === globalThis) return store;
+    let s;
+    try { s = (typeof t === 'object' || typeof t === 'function') ? t.__pt_winStore : undefined; } catch (e) {}
+    if (!s) throw __pt_mkErr(TypeError, 'Illegal invocation');
+    return s;
+  };
+  const make = (name, kind) => {
+    let d;
+    try { d = gopd(globalThis, name); } catch (e) { return; }
+    if (!d || !d.configurable) return;
+    if (d.get) {
+      // Already an accessor: only the shape, the value stays live.
+      if (kind === 'on' || (d.set !== undefined) === (kind !== 'ro')) return;
+      const old = d.get;
+      live[name] = () => old.call(globalThis);
+    } else store[name] = d.value;
+    const get = live[name]
+      ? { get() { return of(this) === store && !(name in store) ? live[name]() : of(this)[name]; } }.get
+      : { get() { return of(this)[name]; } }.get;
+    let set;
+    if (kind === 'replace') {
+      set = { set(v) { of(this); def(this === undefined || this === null ? globalThis : this, name, { value: v, writable: true, enumerable: d.enumerable, configurable: true }); } }.set;
+    } else if (kind === 'text') set = { set(v) { of(this)[name] = String(v); } }.set;
+    else if (kind === 'any') set = { set(v) { of(this)[name] = v; } }.set;
+    else if (kind === 'on') set = { set(v) { of(this)[name] = v !== null && (typeof v === 'object' || typeof v === 'function') ? v : null; } }.set;
+    try { def(get, 'name', { value: 'get ' + name, configurable: true }); if (set) def(set, 'name', { value: 'set ' + name, configurable: true }); } catch (e) {}
+    const g = nat(get);
+    ours.add(g);
+    try { def(globalThis, name, { get: g, set: set && nat(set), enumerable: d.enumerable, configurable: true }); } catch (e) {}
+  };
+  for (const n of RO) make(n, 'ro');
+  for (const n of RP) make(n, 'replace');
+  for (const n of RW) make(n, n === 'opener' ? 'any' : 'text');
+  for (const n of names(globalThis)) if (n[0] === 'o' && n[1] === 'n' && /^on[a-z]+$/.test(n)) make(n, 'on');
+  // The engine's own writes. An attribute the page has replaced stays its.
+  def(globalThis, '__pt_winPut', { value: (name, v) => {
+    const d = gopd(globalThis, name);
+    if (d && d.get && ours.has(d.get)) { store[name] = v; return true; }
+    return false;
+  }, configurable: true, enumerable: false });
+})();"#
+}
+
 pub fn window_order_script() -> String {
     WINDOW_ORDER_TEMPLATE.replace("__WINDOW_ORDER__", &json_table(WINDOW_ORDER))
 }
@@ -4421,7 +4479,7 @@ pub fn worker_scope_script(name: &str, url: &str) -> String {
   // 3. WorkerNavigator: same device, trimmed interface.
   // The window navigator already moved to the prototype in step 1: read values from there.
   let win = null;
-  try {{ win = wgsProto.navigator; }} catch (e) {{}}
+  try {{ win = Object.getOwnPropertyDescriptor(wgsProto, 'navigator'); win = win.get ? win.get.call(globalThis) : win.value; }} catch (e) {{}}
   const navProto = {{}};
   for (const k of NAV_KEYS) {{
     let value;
@@ -9123,9 +9181,8 @@ const FETCH_TEMPLATE: &str = r#"(() => {
         // it holds the event, outside nothing. Workers have no `event` at all,
         // and restoring must not create it: assigning `undefined` creates an
         // own property.
-        const wasOwn = Object.prototype.hasOwnProperty.call(globalThis, 'event');
-        const outer = wasOwn ? globalThis.event : undefined;
-        if (typeof importScripts === 'undefined') { try { globalThis.event = ev; } catch (x) {} }
+        const outer = typeof importScripts === 'undefined' && globalThis.__pt_winStore ? __pt_winStore.event : undefined;
+        if (globalThis.__pt_winPut) __pt_winPut('event', ev);
         try {
           for (const e of __s_slice(l)) {
             if (e.once) t.removeEventListener(type, e.fn);
@@ -9134,7 +9191,7 @@ const FETCH_TEMPLATE: &str = r#"(() => {
           const on = t['on' + type];
           if (typeof on === 'function') { try { on.call(t, ev); } catch (x) {} }
         } finally {
-          try { if (wasOwn) globalThis.event = outer; else delete globalThis.event; } catch (x) {}
+          if (globalThis.__pt_winPut) __pt_winPut('event', outer);
         }
         return !ev || !ev.defaultPrevented;
       }

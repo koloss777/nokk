@@ -1542,9 +1542,11 @@ pub fn measure_text(
         descent: if flat { 0.0 } else { ink_b },
         font_ascent: (font.ascent_unscaled() / upem * size_px).round() as f64,
         font_descent: (-font.descent_unscaled() / upem * size_px).round() as f64,
-        line: ((font.ascent_unscaled() - font.descent_unscaled() + font.line_gap_unscaled())
-            / upem
-            * size_px) as f64,
+        // `line-height: normal`: each part rounded on its own, as Blink's
+        // SimpleFontData does.
+        line: (font.ascent_unscaled() / upem * size_px).round() as f64
+            + (-font.descent_unscaled() / upem * size_px).round() as f64
+            + (font.line_gap_unscaled() / upem * size_px).round() as f64,
     }
 }
 

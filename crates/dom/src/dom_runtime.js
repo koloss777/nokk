@@ -1619,16 +1619,13 @@
   const __ptEventParents = new WeakMap();
   Object.defineProperty(globalThis, '__pt_eventParents', { value: __ptEventParents, configurable: true, enumerable: false });
   const __ptTakeEvent = (ev) => {
-    const hadEvent = Object.prototype.hasOwnProperty.call(globalThis, 'event');
-    const prevEvent = hadEvent ? globalThis.event : undefined;
-    if (__ptEventSlot()) { try { globalThis.event = ev; } catch (e) {} }
-    return { hadEvent, prevEvent };
+    if (!__ptEventSlot() || !globalThis.__pt_winStore) return null;
+    const prevEvent = __pt_winStore.event;
+    __pt_winPut('event', ev);
+    return { prevEvent };
   };
   const __ptDropEvent = (savedEvent) => {
-    try {
-      if (savedEvent.hadEvent) globalThis.event = savedEvent.prevEvent;
-      else delete globalThis.event;
-    } catch (e) {}
+    if (savedEvent) __pt_winPut('event', savedEvent.prevEvent);
   };
 
   // Focus event: a trusted `FocusEvent` with a related target, sent by the
@@ -2963,7 +2960,7 @@
       // It is a child: it sees us as its parent, and knows the element it is in.
       for (const [k, v] of [['parent', globalThis], ['top', globalThis.top || globalThis],
         ['frameElement', this], ['self', w], ['window', w]]) {
-        try { Object.defineProperty(w, k, { value: v, configurable: true }); } catch (e) {}
+        w.__pt_winPut(k, v);
       }
       try { Object.defineProperty(w, '__ptFrameEl', { value: this, configurable: true }); } catch (e) {}
       if (globalThis.__ptIsolated && typeof w.__pt_isolate === 'function') w.__pt_isolate();
@@ -2979,7 +2976,7 @@
       if (globalThis.__pt_crossSite) {
         const outer = { outerWidth: globalThis.outerWidth | 0, outerHeight: globalThis.outerHeight | 0 };
         for (const k of ['outerWidth', 'outerHeight', 'screenX', 'screenY', 'screenLeft', 'screenTop']) {
-          try { const d = Object.getOwnPropertyDescriptor(w, k); Object.defineProperty(w, k, { value: k in outer ? outer[k] : 0, writable: true, enumerable: d ? d.enumerable : true, configurable: true }); } catch (e) {}
+          w.__pt_winPut(k, k in outer ? outer[k] : 0);
         }
       }
       // `about:blank` takes its creator's origin: origin and document.domain
@@ -3003,6 +3000,9 @@
         for (let p = this; p && p.__ptType === ELEMENT_NODE; p = p.__ptParent && p.__ptParent.__ptType === 11 && p.__ptParent.__ptHost ? p.__ptParent.__ptHost : p.__ptParent) {
           if (String((p.style && p.style.display) || '') === 'none' || __ptHasA(p, 'hidden') || p.__ptLocal === 'head') { hidden = true; break; }
         }
+        // Nor does a child of a shadow host without a slot have a box (the
+        // widget's body is such a host, and it puts its test frame there).
+        if (!hidden && __anyShadow && !__inFlatTree(this)) hidden = true;
         // Chrome does not lay out a boxless (0x0) cross-site frame: its empty
         // frames stay unsized, innerWidth 0.
         if (!hidden && __ptHiddenFrame()) hidden = true;
@@ -3265,8 +3265,8 @@
     // Synthetic layout (no real rendering): rendered elements report a non-empty
     // box so coordinate + visibility tooling works, hidden/detached ones an empty
     // one. See __relayout / __boxOf below.
-    getBoundingClientRect() { return __rectFromBox(__boxOf(this)); }
-    getClientRects() { const b = __boxOf(this); if (!b) return __ptRectList([]); return __ptRectList([__rectFromBox(b)]); }
+    getBoundingClientRect() { return __rectSeen(this, __boxOf(this)); }
+    getClientRects() { const b = __boxOf(this); if (!b) return __ptRectList([]); return __ptRectList([__rectSeen(this, b)]); }
     // Spec order: no box (display:none here or above) or content-visibility:hidden
     // above is false; opacity and visibility only when asked. Playwright tests
     // visibility with this first, so anything but a boolean hid every element.
@@ -5364,7 +5364,7 @@
         // A later normal declaration does not undo an earlier important one.
         if (!im && map.__ptImp && map.__ptImp.has(prop)) continue;
         map.delete(prop);
-        map.set(prop, __cssValue(prop, raw));
+        __cssStore(map, prop, raw);
         if (im) __cssImp(map).add(prop);
         else if (map.__ptImp) map.__ptImp.delete(prop);
       }
@@ -11262,9 +11262,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     try { Object.defineProperty(document, '__ptDead', { value: true, configurable: true, enumerable: false }); } catch (e) {}
     try { globalThis.__pt_setViewport(0, 0); } catch (e) {}
     const nat = (f, n) => { try { Object.defineProperty(f, 'name', { value: n, configurable: true }); } catch (e) {} return globalThis.__pt_native ? __pt_native(f) : f; };
-    const put = (k, v) => { try { const d = Object.getOwnPropertyDescriptor(globalThis, k); if (d && !d.configurable) return; Object.defineProperty(globalThis, k, { get: nat(function () { return v; }, 'get ' + k), set: undefined, enumerable: true, configurable: true }); } catch (e) {} };
-    put('outerWidth', 0); put('outerHeight', 0); put('closed', true); put('frameElement', null);
-    put('parent', null); put('top', null);
+    for (const [k, v] of [['outerWidth', 0], ['outerHeight', 0], ['closed', true], ['frameElement', null], ['parent', null], ['top', null]]) __pt_winPut(k, v);
     try { const g = { matchMedia(query) { return null; } }.matchMedia; Object.defineProperty(globalThis, 'matchMedia', { value: nat(g, 'matchMedia'), writable: true, enumerable: true, configurable: true }); } catch (e) {}
   };
   globalThis.__pt_setViewport = (w, h) => {
@@ -11272,15 +11270,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     h = Math.max(0, Math.round(Number(h) || 0));
     if (w === LAYOUT.W && h === LAYOUT.H && __rendered) return;
     LAYOUT.W = w; LAYOUT.H = h;
-    for (const [name, value] of [['innerWidth', w], ['innerHeight', h]]) {
-      try {
-        const d = Object.getOwnPropertyDescriptor(globalThis, name);
-        Object.defineProperty(globalThis, name, {
-          value, writable: d ? d.writable !== false : true,
-          enumerable: d ? d.enumerable : true, configurable: true,
-        });
-      } catch (e) {}
-    }
+    if (globalThis.__pt_winPut) { __pt_winPut('innerWidth', w); __pt_winPut('innerHeight', h); }
     __layoutBuilt = -1;   // recompute boxes for the new size
     __layoutAllDirty = true;
   };
@@ -11838,12 +11828,10 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
   // the message-only stand-ins, and the <iframe> is reachable.
   globalThis.__pt_linkParent = (win, el) => {
     try {
-      Object.defineProperty(globalThis, 'parent', { value: win, configurable: true });
-      Object.defineProperty(globalThis, 'top', { value: win.top || win, configurable: true });
-      const g = function () { return el; };
+      __pt_winPut('parent', win);
+      __pt_winPut('top', win.top || win);
       Object.defineProperty(globalThis, '__ptFrameEl', { value: el, configurable: true });
-      try { Object.defineProperty(g, 'name', { value: 'get frameElement', configurable: true }); } catch (e) {}
-      Object.defineProperty(globalThis, 'frameElement', { get: globalThis.__pt_native ? __pt_native(g) : g, set: undefined, enumerable: true, configurable: true });
+      __pt_winPut('frameElement', el);
     } catch (e) { return false; }
     return true;
   };
@@ -11899,18 +11887,13 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     // SecurityError for the rest. (A same-origin parent is joined for real.)
     const up = __ptCrossWindow(base, { restricted: () => true, child: frameAt, length: () => siblings.length });
     try {
-      Object.defineProperty(globalThis, 'parent', { value: up, configurable: true });
-      Object.defineProperty(globalThis, 'top', { value: up, configurable: true });
+      __pt_winPut('parent', up);
+      __pt_winPut('top', up);
     } catch (e) {}
     // A cross-origin frame cannot see its `<iframe>`: `frameElement` is null,
     // and so is `opener`.
-    for (const k of ['frameElement', 'opener']) {
-      try {
-        const g = function () { return null; };
-        try { Object.defineProperty(g, 'name', { value: 'get ' + k, configurable: true }); } catch (e) {}
-        Object.defineProperty(globalThis, k, { get: globalThis.__pt_native ? __pt_native(g) : g, set: undefined, enumerable: true, configurable: true });
-      } catch (e) {}
-    }
+    __pt_winPut('frameElement', null);
+    __pt_winPut('opener', null);
   };
 
   // --- tree traversal ------------------------------------------------------
@@ -12485,6 +12468,14 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     for (; e && e.__ptType === ELEMENT_NODE; e = e.__ptParent) if (__isEditableEl(e)) host = e;
     return host;
   };
+  // Chrome works on the visible selection. Nothing is visible in a frame without
+  // a box or under a hidden root: `modify` stays put, commands are off.
+  const __selVisible = () => {
+    const b = __selB();
+    if (!b || !__rendered) return null;
+    const doc = globalThis.document, root = __editHost(b[0]) || doc.body || doc.documentElement;
+    return root && (!__inFlatTree(root) || __isHiddenEl(root)) ? null : b;
+  };
   const __isInlineEl = (e) => /^(inline|contents|ruby)/.test(__computedValue(e, 'display') || 'inline');
 
   // The rendered text under a node, one string: `segs` maps it back to text
@@ -12655,7 +12646,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       if (how !== 'move' && how !== 'extend') return;
       if (!__s_includes(['forward', 'backward', 'left', 'right'], dir)) return;
       if (!__s_includes(['character', 'word', 'sentence', 'line', 'paragraph', 'lineboundary', 'sentenceboundary', 'paragraphboundary', 'documentboundary'], unit)) return;
-      const b = __selB();
+      const b = __selVisible();
       if (!b) return;
       let [n, o] = __selEnd(true);
       const el = n.__ptType === ELEMENT_NODE ? n : n.__ptParent;
@@ -12672,7 +12663,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     },
     toString() {
       __selThis(this);
-      const b = __selB();
+      const b = __selVisible();
       if (!b) return '';
       let out = '', prev = null;
       const blockOf = (n) => { let e = n.__ptParent; while (e && e.__ptType === ELEMENT_NODE && __isInlineEl(e)) e = e.__ptParent; return e; };
@@ -12716,7 +12707,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
   const __edit = { css: false, separator: 'div' };
   const __textControl = () => { const a = globalThis.document.__ptActive; return a && (a.__ptLocal === 'textarea' || (a.__ptLocal === 'input' && __TEXTISH.test(__inputType(a)))) ? a : null; };
   const __cmdEnabled = (kind) => {
-    const b = __selB(), range = b && !(b[0] === b[2] && b[1] === b[3]), host = b && __editHost(b[0]);
+    const b = __selVisible(), range = b && !(b[0] === b[2] && b[1] === b[3]), host = b && __editHost(b[0]);
     switch (kind) {
       case 'rich': return !!host;
       case 'edit': return !!(host || __textControl());
@@ -12740,7 +12731,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
   const __selTexts = (b) => __rgTexts(b).filter(([n, from, to]) => to > from);
   // 'true', 'false' or 'mixed' over the selected text; at a caret, the text it is in.
   const __cmdState = (name) => {
-    const b = __selB();
+    const b = __selVisible();
     if (name === 'stylewithcss') return __edit.css ? 'true' : 'false';
     if (!b) return 'false';
     const t = __TOGGLE[name];
@@ -12768,7 +12759,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     if (!__CMD[name] || name === 'stylewithcss') return '';
     if (name === 'defaultparagraphseparator') return __edit.separator;
     if (__HAS_STATE.test(name)) return __cmdState(name) === 'true' ? 'true' : 'false';
-    const b = __selB(), e = b && (b[0].__ptType === ELEMENT_NODE ? b[0] : b[0].__ptParent);
+    const b = __selVisible(), e = b && (b[0].__ptType === ELEMENT_NODE ? b[0] : b[0].__ptParent);
     if (!e || e.__ptType !== ELEMENT_NODE) return '';
     if (name === 'forecolor') return __computedValue(e, 'color');
     if (name === 'backcolor') return __computedValue(e, 'background-color');
@@ -15250,6 +15241,9 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       }
       __cascadeFor(up);
       volatile = __styleVolatile.has(up);
+    } else if (!volatile && up && up.__ptType === 11 && up.__ptHost) {
+      __cascadeFor(up.__ptHost);
+      volatile = __styleVolatile.has(up.__ptHost);
     }
     const out = new Map();
     __lstats.cascades++;
@@ -15294,6 +15288,8 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     // Shorthands are expanded here, not on output: layout, used font size and
     // computed style all need `font: 14px/1.5 Georgia` to set `font-size`.
     const take = (n, v) => {
+      // A `-webkit-` alias is the same property: the later declaration wins.
+      if (n === '-webkit-transform' || n === '-webkit-transform-origin') n = __s_slice(n, 8);
       const pairs = typeof __ptExpand === 'function' ? __expandMemo(n, v) : null;
       // A part a shorthand leaves out is reset to its initial value.
       if (pairs) {
@@ -15327,7 +15323,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       if (!m) continue;
       const I = m.__ptImp;
       if (I && I.size) anyImportant = true;
-      for (const [n, v] of m) if (!I || !I.has(n)) note(n, __cssAbs(String(v), r.rule));
+      for (const [n] of m) if (!I || !I.has(n)) note(n, __cssAbs(String(__cssPreciseGet(m, n)), r.rule));
     }
     const own = __inlineDecls(el);
     if (own) noteAll(own, false);
@@ -15337,7 +15333,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       imp.sort((a, b) => (rank(a) - rank(b)) || (a.spec - b.spec) || (a.order - b.order));
       for (const r of imp) {
         const m = __ruleMap(r), I = m.__ptImp;
-        for (const [n, v] of m) if (I.has(n)) note(n, __cssAbs(String(v), r.rule));
+        for (const [n] of m) if (I.has(n)) note(n, __cssAbs(String(__cssPreciseGet(m, n)), r.rule));
       }
     }
     if (own) noteAll(own, true);
@@ -15905,9 +15901,24 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     return out;
   }
 
+  // The children layout sees: a shadow host shows its shadow tree, and of its
+  // own children only those a slot takes.
+  const __laidKids = (el) => {
+    const own = el.__ptKids || __NO_NODES, sr = el.__ptShadow;
+    if (!sr) return __s_slice(own);
+    const kids = __s_slice(sr.__ptKids);
+    let names = null;
+    if (own.length && sr.__ptSlotAssignment !== 'manual') {
+      names = new Set();
+      for (const sl of __slotsIn(sr)) names.add(__ptGetL(sl, 'name') || '');
+      if (!names.size) return kids;
+    }
+    for (const c of own) if (names ? names.has(c.__ptType === ELEMENT_NODE ? __ptGetL(c, 'slot') || '' : '') : __slotFor(c, false)) kids.push(c);
+    return kids;
+  };
   const __OWN_TEXT = (el) => {
     let t = '';
-    for (const c of (el.__ptKids || [])) if (c.__ptType === TEXT_NODE) t += c.data || '';
+    for (const c of (el.__ptShadow ? __laidKids(el) : el.__ptKids || [])) if (c.__ptType === TEXT_NODE) t += c.data || '';
     return __s_trim(__s_replace(t, /\s+/g, ' '));
   };
 
@@ -15930,9 +15941,19 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       if (t === 'hidden') return null;
       return { w: 177, h: 15, p: [1, 2], b: 2, m: [0, 0] };
     }
-    if (tag === 'button') return { label: true, h: 15, p: [1, 6], b: 2, m: [0, 0] };
-    // A select is sized by its outer border, not content.
-    if (tag === 'select') return { w: 28, h: 17, p: [0, 0], b: 1, m: [0, 0] };
+    if (tag === 'button') return { label: true, h: __OWN_TEXT(el) || (el.__ptKids || []).some((c) => c.__ptType === ELEMENT_NODE) ? 15 : 0, p: [1, 6], b: 2, m: [0, 0] };
+    // A select is sized by its outer border, not content: the widest option
+    // and room for the arrow.
+    if (tag === 'select') {
+      let w = 0;
+      const cs = __cascadeFor(el), family = __s_trim(String(cs.get('font-family') || '')) || 'Arial';
+      try { __walkTree(el, (o) => { if (o.__ptLocal === 'option' && o.__ptType === ELEMENT_NODE) w = Math.max(w, __textWidth(__ptGetL(o, 'label') || __OWN_TEXT(o), __usedFontSize(el), family, false, false)); }); } catch (e) {}
+      return { w: w ? Math.ceil(w) + 20 : 28, h: 17, p: [0, 0], b: 1, m: [0, 0] };
+    }
+    if (tag === 'progress' || tag === 'meter') {
+      const fs = __usedFontSize(el);
+      return { w: fs * (tag === 'meter' ? 5 : 10), h: fs, p: [0, 0], b: 0, m: [0, 0], va: -0.2 };
+    }
     if (tag === 'textarea') return { w: 195, h: 36, p: [2, 2], b: 1, m: [0, 0] };
     if (tag === 'iframe') return { w: 300, h: 150, p: [0, 0], b: 2, m: [0, 0] };
     // A canvas without width/height attributes is 300x150, as its bitmap is.
@@ -15993,6 +16014,141 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
   /// Two margins collapsed into one: largest positive plus most negative.
   const __collapseM = (a, b) => Math.max(0, a, b) + Math.min(0, a, b);
 
+  // A used border width: whole device pixels, rounded down but never to 0;
+  // none without a style.
+  const __borderPx = (cs, fs, side) => {
+    const st = cs.get('border-' + side + '-style');
+    if (st == null || /^(none|hidden)$/i.test(__s_trim(String(st)))) return 0;
+    const raw = cs.get('border-' + side + '-width');
+    const v = raw == null ? 3 : __lengthPx(CS_WIDTH_WORDS[__s_toLowerCase(__s_trim(String(raw)))] || raw, fs, null) || 0;
+    return v > 0 && v < 1 ? 1 : Math.floor(v);
+  };
+  const __borderSet = (cs) => cs.has('border-top-width') || cs.has('border-top-style') || cs.has('border-left-width') || cs.has('border-left-style');
+  const __displayOf = (el) => __s_toLowerCase(__s_trim(String(__cascadeFor(el).get('display') || CS_DISPLAY[__s_toLowerCase(el.__ptLocal || '')] || 'block')));
+  const __tableOf = (el) => { let t = el.__ptParent; while (t && t.__ptType === ELEMENT_NODE && t.__ptLocal !== 'table') t = t.__ptParent; return t && t.__ptType === ELEMENT_NODE ? t : null; };
+  // The padding a cell has without a rule: the table's `cellpadding`, or 1px.
+  const __cellPad = (el) => { const t = __tableOf(el), v = t ? parseInt(__ptGetL(t, 'cellpadding'), 10) : NaN; return v >= 0 ? v : 1; };
+  // Horizontal padding and border as layout will use them.
+  const __edgesX = (el, cs, fs, tag, ua) => {
+    const pad = (n) => { const v = __lengthPx(cs.get(n), fs, null); return v != null ? v : ua ? ua.p[1] : tag === 'td' || tag === 'th' ? __cellPad(el) : 0; };
+    const b = ua && !__borderSet(cs) ? ua.b * 2 : __borderPx(cs, fs, 'left') + __borderPx(cs, fs, 'right');
+    return pad('padding-left') + pad('padding-right') + b;
+  };
+  // The triangle of a `<summary>` and the gap after it (list_marker.cc).
+  const __summaryMark = (el, fs) => {
+    const d = el.__ptLocal === 'summary' ? el.__ptParent : null;
+    if (!d || d.__ptLocal !== 'details' || __displayOf(el) !== 'block') return 0;
+    if (/^none\b/i.test(__s_trim(String(__cascadeFor(el).get('list-style-type') || '')))) return 0;
+    for (const c of d.__ptKids) if (c.__ptLocal === 'summary') return c === el ? Math.floor(fs * 0.66 * 64) / 64 + Math.floor(fs * 0.4 * 64) / 64 : 0;
+    return 0;
+  };
+
+  /// Min-content width, border included: the longest unbreakable piece.
+  function __minContentW(el, depth) {
+    depth = depth || 0;
+    if (depth > 40 || !el || el.__ptType !== ELEMENT_NODE || __isUnboxed(el)) return 0;
+    const cs = __cascadeFor(el), fs = __usedFontSize(el), tag = __s_toLowerCase(el.__ptLocal || '');
+    if (__lengthPx(cs.get('width'), fs, null) != null || __uaBox(el, tag) || /^(pre|nowrap)$/.test(String(cs.get('white-space') || __inheritedValue(el, 'white-space') || ''))) return __maxContentW(el, depth);
+    const family = __s_trim(String(cs.get('font-family') || __inheritedValue(el, 'font-family') || '')) || 'sans-serif';
+    const bold = /(^|\s)(bold|[5-9]00)(\s|$)/i.test(String(cs.get('font-weight') || (UA_BOLD.has(tag) ? '700' : __inheritedValue(el, 'font-weight') || '')));
+    let inner = 0;
+    for (const word of __s_split(__OWN_TEXT(el), ' ')) if (word) inner = Math.max(inner, __textWidth(word, fs, family, bold, false));
+    for (const c of __laidKids(el)) {
+      if (c.__ptType !== ELEMENT_NODE || /^(absolute|fixed)$/i.test(String(__cascadeFor(c).get('position') || ''))) continue;
+      const ccs = __cascadeFor(c), cfs = __usedFontSize(c);
+      inner = Math.max(inner, __minContentW(c, depth + 1) + (__lengthPx(ccs.get('margin-left'), cfs, null) || 0) + (__lengthPx(ccs.get('margin-right'), cfs, null) || 0));
+    }
+    return inner + __edgesX(el, cs, fs, tag, null);
+  }
+
+  // Tables, the automatic algorithm: a grid of cells, columns between their
+  // min- and max-content widths, the caption outside the border. Null for
+  // children that are not table parts: those stack as blocks.
+  function __tableGrid(el) {
+    const caps = [], heads = [], bodies = [], feet = [];
+    const rowOf = (tr) => {
+      const cells = [];
+      for (const c of __laidKids(tr)) {
+        if (c.__ptType !== ELEMENT_NODE || __isUnboxed(c)) continue;
+        if (__displayOf(c) !== 'table-cell') return null;
+        const span = (n) => Math.max(1, Math.min(1000, parseInt(__ptGetL(c, n), 10) || 1));
+        cells.push({ el: c, k: 0, cols: span('colspan'), rows: span('rowspan') });
+      }
+      return { el: tr, cells };
+    };
+    let loose = null;
+    for (const c of __laidKids(el)) {
+      if (c.__ptType !== ELEMENT_NODE || __isUnboxed(c)) continue;
+      const d = __displayOf(c);
+      if (d === 'table-caption') { caps.push(c); continue; }
+      if (d === 'table-column' || d === 'table-column-group') continue;
+      if (d === 'table-row') {
+        const row = rowOf(c);
+        if (!row) return null;
+        if (!loose) bodies.push(loose = { el: null, rows: [] });
+        loose.rows.push(row);
+        continue;
+      }
+      if (!/^table-(row|header|footer)-group$/.test(d)) return null;
+      loose = null;
+      const g = { el: c, rows: [] };
+      for (const tr of __laidKids(c)) {
+        if (tr.__ptType !== ELEMENT_NODE || __isUnboxed(tr)) continue;
+        const row = __displayOf(tr) === 'table-row' ? rowOf(tr) : null;
+        if (!row) return null;
+        g.rows.push(row);
+      }
+      (d === 'table-header-group' && !heads.length ? heads : d === 'table-footer-group' && !feet.length ? feet : bodies).push(g);
+    }
+    const groups = heads.concat(bodies, feet);
+    let n = 0;
+    for (const g of groups) {
+      const taken = [];
+      g.rows.forEach((row, i) => {
+        let k = 0;
+        for (const cell of row.cells) {
+          while (taken[i] && taken[i].has(k)) k++;
+          cell.k = k;
+          for (let y = i; y < Math.min(g.rows.length, i + cell.rows); y++) for (let x = k; x < k + cell.cols; x++) (taken[y] || (taken[y] = new Set())).add(x);
+          k += cell.cols;
+          n = Math.max(n, k);
+        }
+      });
+    }
+    if (!n && !caps.length) return null;
+    const cs = __cascadeFor(el), fs = __usedFontSize(el);
+    let sp = 2;
+    if (/^collapse$/i.test(__s_trim(String(cs.get('border-collapse') || __inheritedValue(el, 'border-collapse') || '')))) sp = 0;
+    else {
+      const raw = cs.get('border-spacing'), at = parseInt(__ptGetL(el, 'cellspacing'), 10);
+      if (raw != null) sp = __lengthPx(__s_split(__s_trim(String(raw)), /\s+/)[0], fs, null) || 0;
+      else if (at >= 0) sp = at;
+    }
+    const lo = new Array(n).fill(0), hi = new Array(n).fill(0);
+    const spans = [];
+    for (const g of groups) for (const row of g.rows) for (const c of row.cells) {
+      const a = __minContentW(c.el), b = Math.max(a, __maxContentW(c.el));
+      if (c.cols === 1) { lo[c.k] = Math.max(lo[c.k], a); hi[c.k] = Math.max(hi[c.k], b); } else spans.push([c, a, b]);
+    }
+    for (const [c, a, b] of spans) for (const [list, want] of [[lo, a], [hi, b]]) {
+      let have = sp * (c.cols - 1);
+      for (let x = c.k; x < c.k + c.cols; x++) have += list[x];
+      if (want > have) for (let x = c.k; x < c.k + c.cols; x++) list[x] += (want - have) / c.cols;
+    }
+    const gaps = n ? sp * (n + 1) : 0, sum = (l) => l.reduce((a, x) => a + x, 0);
+    let cap = 0;
+    for (const c of caps) { const ccs = __cascadeFor(c), cfs = __usedFontSize(c); cap = Math.max(cap, __minContentW(c) + (__lengthPx(ccs.get('margin-left'), cfs, null) || 0) + (__lengthPx(ccs.get('margin-right'), cfs, null) || 0)); }
+    return { caps, groups, n, sp, lo, hi, cap, min: sum(lo) + gaps, max: sum(hi) + gaps };
+  }
+  // Column widths for a table's content width.
+  function __tableWidths(T, cw) {
+    const room = cw - (T.n ? T.sp * (T.n + 1) : 0), sum = (l) => l.reduce((a, x) => a + x, 0);
+    const lo = sum(T.lo), hi = sum(T.hi);
+    if (room >= hi) return T.hi.map((x) => x + (hi > 0 ? (room - hi) * x / hi : (room - hi) / T.n));
+    if (room <= lo || hi === lo) return __s_slice(T.lo);
+    return T.lo.map((x, i) => x + (T.hi[i] - x) * (room - lo) / (hi - lo));
+  }
+
   /// Max-content width, border included: what the element takes unconstrained.
   /// A flex item's basis is this width, not the whole line (Turnstile's api.js
   /// inserts an empty `div` into a centred row, and its position feeds the
@@ -16005,8 +16161,8 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     const tag = __s_toLowerCase(el.__ptLocal || '');
     const len = (n) => __lengthPx(cs.get(n), fs, null);
     const bbox = /^border-box$/i.test(__s_trim(String(cs.get('box-sizing') || '')));
-    const pad = (len('padding-left') || 0) + (len('padding-right') || 0)
-      + (len('border-left-width') || 0) + (len('border-right-width') || 0);
+    const ua = __uaBox(el, tag);
+    const pad = __edgesX(el, cs, fs, tag, ua);
     const clamp = (w) => {
       const hi = len('max-width'), lo = len('min-width');
       if (hi != null && w > (bbox ? hi : hi + pad)) w = bbox ? hi : hi + pad;
@@ -16020,22 +16176,25 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       const aw = __lengthPx(__ptGetL(el, 'width'), fs, null);
       if (aw != null) return clamp(aw + pad);
     }
-    const ua = __uaBox(el, tag);
     if (ua && ua.w != null) return clamp(ua.w + pad);
     let familyRaw = cs.get('font-family');
     if (familyRaw == null) familyRaw = __inheritedValue(el, 'font-family');
     const family = __s_trim(String(familyRaw || '')) || 'sans-serif';
-    const weight = cs.get('font-weight') || __inheritedValue(el, 'font-weight') || (UA_BOLD.has(tag) ? '700' : '');
+    const weight = cs.get('font-weight') || (UA_BOLD.has(tag) ? '700' : __inheritedValue(el, 'font-weight') || '');
     const bold = /(^|\s)(bold|[5-9]00)(\s|$)/i.test(String(weight));
     const text = __OWN_TEXT(el);
-    let inner = text ? __textWidth(text, fs, family, bold, false) : 0;
+    let inner = (text ? __textWidth(text, fs, family, bold, false) : 0) + __summaryMark(el, fs);
     const kids = [];
-    for (const c of (el.__ptKids || [])) {
+    for (const c of __laidKids(el)) {
       if (c.__ptType !== ELEMENT_NODE || __isUnboxed(c)) continue;
       const p = __s_toLowerCase(String(__cascadeFor(c).get('position') || 'static'));
       if (p !== 'absolute' && p !== 'fixed') kids.push(c);
     }
     const display = __s_toLowerCase(String(cs.get('display') || CS_DISPLAY[tag] || 'block'));
+    if (display === 'table' || display === 'inline-table') {
+      const T = __tableGrid(el);
+      if (T) return clamp(Math.max(T.max + pad, T.cap));
+    }
     const outer = (c) => {
       const ccs = __cascadeFor(c), cfs = __usedFontSize(c);
       return __maxContentW(c, depth + 1) + (__lengthPx(ccs.get('margin-left'), cfs, null) || 0)
@@ -16083,7 +16242,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     const q = (v) => Math.floor(v * 64) / 64;
     const sAsc = strut ? strut.asc : strutLine * 0.8;
     const sDesc = Math.max(0, strutLine - sAsc);
-    let y = originY, widest = 0;
+    let y = originY, widest = 0, base = null;
     let line = [];
     let lineW = 0;
     const quirks = !!(globalThis.document && globalThis.document.compatMode === 'BackCompat');
@@ -16100,17 +16259,18 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       const bare = quirks && !parentText && line.every((it) => it.atomic);
       let asc = solid && !bare ? sAsc : 0, desc = solid && !bare ? sDesc : 0;
       for (const it of line) {
-        const over = it.atomic ? it.box.h + it.mt + it.mb : (it.box.asc || sAsc);
-        const under = it.atomic ? 0 : Math.max(0, (it.box.h || 0) - (it.box.asc || sAsc));
+        const over = it.atomic ? it.over : (it.box.asc || sAsc);
+        const under = it.atomic ? it.under : Math.max(0, (it.box.h || 0) - (it.box.asc || sAsc));
         asc = Math.max(asc, over);
         desc = Math.max(desc, under);
       }
       const height = solid ? asc + desc : 0;
       for (const it of line) {
-        const top = it.atomic ? y + asc - it.box.h - it.mb : y + asc - (it.box.asc || sAsc);
+        const top = it.atomic ? y + asc - it.over + it.mt : y + asc - (it.box.asc || sAsc);
         __ptShiftBox(it.el, it.x, q(top));
         widest = Math.max(widest, it.x + it.box.w + it.mr - originX);
       }
+      if (solid) base = y + asc;
       y = q(y + height);
       line = [];
       lineW = 0;
@@ -16128,6 +16288,13 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
         ml: m('margin-left'), mr: m('margin-right'), mt: m('margin-top'), mb: m('margin-bottom'),
         x: 0,
       };
+      if (it.atomic) {
+        // On its own baseline when it has one, else on its bottom margin edge.
+        const va = __lengthPx(cs.get('vertical-align'), cfs, cfs);
+        const up = va != null ? va : box.va || 0, foot = box.base != null ? box.h - box.base + it.mb : 0;
+        it.over = box.h + it.mt + it.mb - foot + up;
+        it.under = foot - up;
+      }
       const outer = box.w + it.ml + it.mr;
       if (line.length && lineW + outer > availW + 0.5) flush();
       it.x = q(originX + lineW + it.ml);
@@ -16135,7 +16302,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       line.push(it);
     }
     flush();
-    return { y, widest };
+    return { y, widest, base };
   }
 
   // Move an already laid-out box with everything inside it. The box moves at
@@ -16147,6 +16314,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
   // times larger and slower to read.
   function __boxAt(b, dx, dy) {
     return {
+      base: b.base, va: b.va,
       x: b.x + dx, y: b.y + dy, w: b.w, h: b.h,
       cw: b.cw, ch: b.ch, cx: b.cx + dx, cy: b.cy + dy,
       bx: b.bx, by: b.by, mb: b.mb,
@@ -16299,7 +16467,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     {
       const up = el.__ptParent;
       key = availW + '|' + (strut ? strut.line + ',' + strut.asc + ',' + strut.desc : '-') + '|'
-        + (forced ? (forced.w === undefined ? 'u' : forced.w) + ',' + (forced.h === undefined ? 'u' : forced.h) + ',' + (forced.block ? 1 : 0) + (forced.auto ? ',' + forced.auto.join() : '') : '-')
+        + (forced ? (forced.w === undefined ? 'u' : forced.w) + ',' + (forced.h === undefined ? 'u' : forced.h) + ',' + (forced.block ? 1 : 0) + (forced.auto ? ',' + forced.auto.join() : '') + (forced.tbl ? ',t' + forced.tbl.key : '') : '-')
         + '|' + (up && up.__ptType === ELEMENT_NODE ? (up.__ptDefH == null ? null : up.__ptDefH) : '-');
       if (cb) key += '|cb' + cb.x + ',' + cb.y + ',' + cb.w + ',' + cb.h + '|' + originX + ',' + originY;
       mine = __layoutMemo.get(el);
@@ -16408,14 +16576,16 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       weight = __inheritedValue(el, 'font-weight');
     }
     const bold = /(^|\s)(bold|[5-9]00)(\s|$)/i.test(String(weight || ''));
-    const len = (name, base) => __lengthPx(cs.get(name), fs, base);
+    // Used lengths are LayoutUnits: 1/64 px, cut toward zero.
+    const unit = (v) => (v == null ? v : Math.trunc(v * 64) / 64);
+    const len = (name, base) => unit(__lengthPx(cs.get(name), fs, base));
     const side = (prefix, names) => {
       const one = [len(names[0], availW), len(names[1], availW), len(names[2], availW), len(names[3], availW)];
       const all = cs.get(prefix);
       if (all != null) {
         const parts = __s_split(__s_trim(String(all)), /\s+/);
         for (let i = 0; i < 4; i++) {
-          if (one[i] == null) one[i] = __lengthPx(parts[Math.min(i, parts.length - 1)], fs, availW);
+          if (one[i] == null) one[i] = unit(__lengthPx(parts[Math.min(i, parts.length - 1)], fs, availW));
         }
       }
       return one;
@@ -16426,14 +16596,15 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     let mt = rawM[0] || 0, mr = rawM[1] || 0, mb = rawM[2] || 0, ml = rawM[3] || 0;
     const rawP = side('padding', __PADDING_SIDES);
     let pt_ = rawP[0] || 0, pr = rawP[1] || 0, pb = rawP[2] || 0, pl = rawP[3] || 0;
-    let bt = len('border-top-width', availW) || 0, br = len('border-right-width', availW) || 0,
-      bb = len('border-bottom-width', availW) || 0, bl = len('border-left-width', availW) || 0;
-    const borderAll = cs.get('border') || cs.get('border-width');
-    if (borderAll != null && !bt && !br && !bb && !bl) {
-      const m = /(-?[\d.]+)px/.exec(String(borderAll));
-      const w = m && !/\bnone\b/.test(String(borderAll)) ? parseFloat(m[1]) : 0;
-      bt = br = bb = bl = w;
+    let bt = __borderPx(cs, fs, 'top'), br = __borderPx(cs, fs, 'right'), bb = __borderPx(cs, fs, 'bottom'), bl = __borderPx(cs, fs, 'left');
+    if (tag === 'td' || tag === 'th') {
+      const pad = __cellPad(el);
+      if (rawP[0] == null) pt_ = pad;
+      if (rawP[1] == null) pr = pad;
+      if (rawP[2] == null) pb = pad;
+      if (rawP[3] == null) pl = pad;
     }
+    if (!__anyTransform && (cs.has('transform') || cs.has('scale') || cs.has('rotate') || cs.has('translate'))) __anyTransform = true;
     const display = __s_toLowerCase(String(cs.get('display') || CS_DISPLAY[tag] || 'block'));
     const ovAll = __s_toLowerCase(String(cs.get('overflow') || ''));
     const ovX = __s_toLowerCase(String(cs.get('overflow-x') || ovAll || 'visible'));
@@ -16455,9 +16626,11 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     }
     const ua = __uaBox(el, tag);
     if (ua) {
-      if (!pt_ && !pb && ua.p) { pt_ = ua.p[0]; pb = ua.p[0]; }
-      if (!pl && !pr && ua.p) { pl = ua.p[1]; pr = ua.p[1]; }
-      if (!bt && !br && !bb && !bl && ua.b) { bt = br = bb = bl = ua.b; }
+      if (rawP[0] == null) pt_ = ua.p[0];
+      if (rawP[2] == null) pb = ua.p[0];
+      if (rawP[3] == null) pl = ua.p[1];
+      if (rawP[1] == null) pr = ua.p[1];
+      if (ua.b && !__borderSet(cs)) { bt = br = bb = bl = ua.b; }
       if (ua.m) {
         if (!setM[0]) mt = ua.m[0];
         if (!setM[2]) mb = ua.m[0];
@@ -16466,7 +16639,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       }
     }
     // `box-sizing: border-box`: the size includes padding and border.
-    const bbox = /^border-box$/i.test(__s_trim(String(cs.get('box-sizing') || '')));
+    const bbox = /^border-box$/i.test(__s_trim(String(cs.get('box-sizing') || (tag === 'table' ? 'border-box' : ''))));
     const inW = (v) => (v == null ? null : bbox ? Math.max(0, v - pl - pr - bl - br) : v);
     const inH = (v) => (v == null ? null : bbox ? Math.max(0, v - pt_ - pb - bt - bb) : v);
     // Percent heights are relative to the parent's set height; the root's is
@@ -16474,7 +16647,8 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     const up = el.__ptParent;
     // An absolute child resolves percentages against the containing block the
     // parent passed (its padding box), not the page.
-    const __cb = (position === 'absolute' || position === 'fixed') && forced && forced.cb ? forced.cb : null;
+    const outOfFlow = position === 'absolute' || position === 'fixed';
+    const __cb = position === 'fixed' ? { x: 0, y: 0, w: LAYOUT.W, h: LAYOUT.H } : outOfFlow && forced && forced.cb ? forced.cb : null;
     const baseH = __cb && __cb.h != null ? __cb.h : (up && up.__ptType === ELEMENT_NODE
       ? (up.__ptDefH != null ? up.__ptDefH : null) : LAYOUT.H);
     if (__cb && __cb.w != null) availW = __cb.w;
@@ -16495,6 +16669,19 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     // Measuring with no available width (`availW` null: shrink-to-fit for a
     // grid column or flex item) sizes the block by its children, not NaN.
     const shrinkToFit = cw == null && !inlineish && availW == null;
+    const table = (display === 'table' || display === 'inline-table') && !(forced && forced.tbl) ? __tableGrid(el) : null;
+    const cbLeft = __cb ? len('left', __cb.w) : null, cbRight = __cb ? len('right', __cb.w) : null;
+    if (table) {
+      const edges = bl + br + pl + pr, room = availW == null ? Infinity : availW - ml - mr - edges;
+      cw = Math.max(table.min, table.cap - edges, cw != null ? cw : Math.min(table.max, room));
+    } else if (cw == null && __cb && __cb.w != null && !(cbLeft != null && cbRight != null)) {
+      // Out of flow, a box fits its content within what the containing block
+      // leaves from where it starts.
+      const edges = bl + br + pl + pr;
+      const room = __cb.w - (cbLeft != null ? cbLeft : cbRight != null ? cbRight : originX - __cb.x) - ml - mr - edges;
+      const most = __maxContentW(el) - edges;
+      cw = Math.max(0, most <= room ? most : Math.max(room, Math.min(most, __minContentW(el) - edges)));
+    } else if (cw == null && __cb && __cb.w != null) cw = Math.max(0, __cb.w - cbLeft - cbRight - ml - mr - bl - br - pl - pr);
     if (cw == null && !inlineish && availW != null) cw = Math.max(0, availW - ml - mr - bl - br - pl - pr);
     // Width limits; without them a `max-width` column took the whole window.
     if (cw != null) {
@@ -16508,7 +16695,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     const autoSide = (name) => __autoMargin(cs, name);
     // A flex container has already shared its room out to auto margins.
     if (forced && forced.auto) [mt, mr, mb, ml] = forced.auto;
-    else if (!inlineish && cw != null && (autoSide('margin-left') || autoSide('margin-right'))) {
+    else if (!inlineish && cw != null && !(__cb && (cbLeft == null || cbRight == null)) && (autoSide('margin-left') || autoSide('margin-right'))) {
       const free = Math.max(0, availW - cw - bl - br - pl - pr);
       const left = autoSide('margin-left'), right = autoSide('margin-right');
       if (left && right) { ml = free / 2; mr = free / 2; }
@@ -16527,14 +16714,12 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       const cbw = __cb && __cb.w != null ? __cb.w : availW, cbh = __cb && __cb.h != null ? __cb.h : null;
       const left = len('left', cbw), top = len('top', cbh), right = len('right', cbw), bottom = len('bottom', cbh);
       if (left != null) boxX = ox + left + ml;
-      else if (right != null && cbw != null && explicitW != null) boxX = ox + cbw - right - mr - (explicitW + pl + pr + bl + br);
+      else if (right != null && cbw != null && cw != null) boxX = ox + cbw - right - mr - (cw + pl + pr + bl + br);
       if (top != null) boxY = oy + top + mt;
       else if (bottom != null && cbh != null && explicitH != null) boxY = oy + cbh - bottom - mb - (explicitH + pt_ + pb + bt + bb);
     }
 
-    const kids = [];
-    if (el.__ptShadow) for (const c of el.__ptShadow.__ptKids) kids.push(c);
-    for (const c of (el.__ptKids || [])) kids.push(c);
+    const kids = __laidKids(el);
     const boxedKids = kids.filter((c) => c.__ptType === ELEMENT_NODE && !__isUnboxed(c));
 
     // An inline element shrinks to its children, or else to its own text
@@ -16569,7 +16754,74 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     // Grid: children in cells, rows as tall as the tallest, `gap` gutters,
     // stretch within the cell.
     const gridish = display === 'grid' || display === 'inline-grid';
-    if (gridish && boxedKids.length) {
+    // Where the last line's baseline is: an inline-block sits on it.
+    let base = null;
+    if (forced && forced.tbl) {
+      const t = forced.tbl;
+      if (t.rows) {
+        for (const row of t.rows) {
+          const b = __layoutOne(row.el, contentX, y, cw, fbox, { w: cw, block: true, tbl: { cells: row.cells, at: t.at, widths: t.widths, sp: t.sp, key: t.key } });
+          if (b) y = b.y + b.h + t.sp;
+        }
+        if (t.rows.length) y -= t.sp;
+      } else {
+        // A row: every cell as tall as the tallest, its content in the middle.
+        const place = t.cells.map((c) => {
+          let w = t.sp * (c.cols - 1);
+          for (let k = c.k; k < c.k + c.cols; k++) w += t.widths[k];
+          return { c, x: contentX + t.at[c.k], w };
+        });
+        let tall = explicitH || 0;
+        for (const p of place) {
+          const b = __layoutOne(p.c.el, p.x, contentY, p.w, fbox, { w: p.w, block: true });
+          p.h = b ? b.h : 0;
+          if (p.c.rows === 1) tall = Math.max(tall, p.h);
+        }
+        for (const p of place) {
+          const h = p.c.rows === 1 ? tall : Math.max(tall, p.h);
+          const b = __layoutOne(p.c.el, p.x, contentY, p.w, fbox, { w: p.w, h, block: true });
+          const va = __s_toLowerCase(String(__cascadeFor(p.c.el).get('vertical-align') || __ptGetL(p.c.el, 'valign') || cs.get('vertical-align') || 'middle'));
+          const down = va === 'middle' ? (h - p.h) / 2 : va === 'bottom' ? h - p.h : 0;
+          if (b && down > 0) for (const k of __laidKids(p.c.el)) if (k.__ptType === ELEMENT_NODE && k.__ptBox && k.__ptBoxV === __layoutBuilt) __ptShiftBox(k, k.__ptBox.x, k.__ptBox.y + down);
+        }
+        y = contentY + tall;
+      }
+    } else if (table) {
+      const outerW = cw + pl + pr + bl + br;
+      const bottom = [];
+      const capAt = (c, top) => { const b = __layoutOne(c, boxX, top, outerW, fbox); return b ? b.h + (b.mt || 0) + (b.mb || 0) : 0; };
+      let above = 0;
+      for (const c of table.caps) {
+        if (/^bottom$/i.test(__s_trim(String(__cascadeFor(c).get('caption-side') || __inheritedValue(c, 'caption-side') || '')))) bottom.push(c);
+        else above += capAt(c, boxY + above);
+      }
+      contentY += above;
+      y = contentY;
+      if (table.n) {
+        const widths = __tableWidths(table, cw), sp = table.sp, at = [];
+        let x = 0;
+        for (let k = 0; k < table.n; k++) { at.push(x); x += widths[k] + sp; }
+        const inner = cw - 2 * sp, key = sp + ';' + widths.join();
+        y += sp;
+        for (const g of table.groups) {
+          if (g.el) {
+            const b = __layoutOne(g.el, contentX + sp, y, inner, fbox, { w: inner, block: true, tbl: { rows: g.rows, at, widths, sp, key } });
+            if (b) y = b.y + b.h + (g.rows.length ? sp : 0);
+          } else for (const row of g.rows) {
+            const b = __layoutOne(row.el, contentX + sp, y, inner, fbox, { w: inner, block: true, tbl: { cells: row.cells, at, widths, sp, key } });
+            if (b) y = b.y + b.h + sp;
+          }
+        }
+        if (explicitH != null) y = Math.max(y, contentY + explicitH);
+      }
+      let below = 0;
+      for (const c of bottom) below += capAt(c, y + pb + bb + below);
+      y += below;
+      // The caption stands outside the border: its height is the box's, not
+      // the content's.
+      contentY -= above;
+      widest = cw;
+    } else if (gridish && boxedKids.length) {
       const gapLen = (n) => {
         const v = cs.get(n);
         if (v == null || /^normal$/i.test(__s_trim(String(v)))) return 0;
@@ -16910,6 +17162,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
           widest = Math.max(widest, cb.x - contentX + cb.w);
           deepest = Math.max(deepest, cb.y - contentY + cb.h);
           y = cb.y + cb.h;
+          if (cb.base != null) base = cb.y + cb.base;
           carry = cb.mb || 0;
           firstFlow = false;
           continue;
@@ -16922,6 +17175,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
         // A line next to a block uses the full margin: nothing to collapse.
         const done = __layoutInlineRun(run, contentX, y + carry, cw, fbox, lineH);
         y = done.y;
+        if (done.base != null) base = done.base;
         carry = 0;
         firstFlow = false;
         widest = Math.max(widest, done.widest);
@@ -16941,6 +17195,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
         if (c.__ptBox) __ptShiftBox(c, c.__ptBox.x, c.__ptBox.y + delta);
       }
       boxY += delta; contentY += delta; y += delta;
+      if (base != null) base += delta;
       mt = collapsedTop;
     }
     if (escapedBottom) mb = __collapseM(mb, escapedBottom);
@@ -16954,6 +17209,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       if (inlineish && explicitW == null && !forcedW && lines.length === 1) cw = lines[0].width;
     }
     if (forced && forced.h != null) ch = Math.max(0, forced.h - pt_ - pb - bt - bb);
+    else if (table) ch = Math.max(0, y - contentY);
     else if (explicitH != null) ch = explicitH;
     else if (attrH != null) ch = attrH;
     else if (boxedKids.length) ch = Math.max(0, y - contentY);
@@ -16978,7 +17234,12 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     // Chrome keeps lengths in 1/64 px and truncates rather than rounds:
     // line height 22.4 becomes 22.390625, not 22.40625.
     const q = (v) => Math.floor(v * 64) / 64;
+    const leadOf = (h) => (h - (fbox.asc + fbox.desc)) / 2 + fbox.asc;
+    if (lines && lines.length) base = contentY + (lines.length - 1) * lineH + leadOf(lineH);
+    else if (ua && (tag === 'select' || ua.label || (tag === 'input' && ua.w === 177)) && ch) base = contentY + leadOf(ch);
+    if (/^(hidden|auto|scroll|clip)$/.test(ovY) && !ua) base = null;
     const box = {
+      base: base == null ? null : base - boxY, va: ua && ua.va ? ua.va * fs : 0,
       x: q(boxX), y: q(boxY),
       w: q(cw + pl + pr + bl + br),
       h: q(ch + pt_ + pb + bt + bb),
@@ -17199,6 +17460,14 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
   /// step at a time, each answer kept with the element's cascade (dropped
   /// with it), so a tree costs one lookup per element and property, not one
   /// walk to the root.
+  // Whom an element inherits from: the parent, and at the top of a shadow tree
+  // the host.
+  function __styleParent(e) {
+    const p = e.__ptParent;
+    if (!p) return null;
+    if (p.__ptType === ELEMENT_NODE) return p;
+    return p.__ptType === 11 && p.__ptHost ? p.__ptHost : null;
+  }
   // Up to the nearest ancestor that sets it or has it kept, then each one's
   // kept value on the way back down: no stack frame per level.
   const __inheritedValue = (el, prop) => {
@@ -17216,8 +17485,8 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
       const hit = own.get(prop);
       if (hit !== undefined) { out = hit; break; }
       chain.push(own);
-      const p = e.__ptParent;
-      if (!p || p.__ptType !== ELEMENT_NODE) { out = null; break; }
+      const p = __styleParent(e);
+      if (!p) { out = null; break; }
       const raw = __cascadeFor(p).get(prop);
       if (raw != null) {
         out = __resolveLength(raw, prop, __usedFontSize(p), p);
@@ -17618,10 +17887,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
       // in a realm the tree root and the global `document` differ).
       if (!p) return n.__ptType === 9;
       if (p.__ptType === ELEMENT_NODE && p.__ptShadow) {
-        const sr = p.__ptShadow;
-        const want = n.__ptType === ELEMENT_NODE ? (__ptGetL(n, 'slot') || '') : '';
-        let slot = null;
-        try { __walkTree(sr, (x) => { if (!slot && x.__ptType === ELEMENT_NODE && x.__ptLocal === 'slot' && (__ptGetL(x, 'name') || '') === want) slot = x; }); } catch (e) {}
+        const slot = __slotFor(n, false);
         if (!slot) return false;
         n = slot;
         continue;
@@ -18767,7 +19033,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
   function __fontFold(el) {
     const chain = [];
     let size = 16;
-    for (let e = el; e && e.__ptType === ELEMENT_NODE; e = e.__ptParent) {
+    for (let e = el; e && e.__ptType === ELEMENT_NODE; e = __styleParent(e)) {
       const hit = __passFold.get(e);
       if (hit !== undefined) { size = hit; break; }
       chain.push(e);
@@ -18801,7 +19067,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
       // A control with its own size starts from the UA's and folds the
       // whole chain over it.
       const chain = [];
-      for (let e = el; e && e.__ptType === ELEMENT_NODE; e = e.__ptParent) chain.push(e);
+      for (let e = el; e && e.__ptType === ELEMENT_NODE; e = __styleParent(e)) chain.push(e);
       size = start;
       for (let i = chain.length - 1; i >= 0; i--) size = __fontSizeStep(chain[i], size);
     }
@@ -19080,7 +19346,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
     if (nx === __scrollPos[0] && ny === __scrollPos[1]) return;
     __scrollPos[0] = nx; __scrollPos[1] = ny;
     for (const [k, v] of [['scrollX', nx], ['pageXOffset', nx], ['scrollY', ny], ['pageYOffset', ny]]) {
-      try { const d = Object.getOwnPropertyDescriptor(globalThis, k); if (d && 'value' in d) Object.defineProperty(globalThis, k, Object.assign({}, d, { value: v })); } catch (e) {}
+      __pt_winPut(k, v);
     }
     // `scroll` fires on the document after the move and bubbles to the window.
     setTimeout(() => { try { doc.dispatchEvent(__ptTrust(new Event('scroll', { bubbles: true }))); } catch (e) {} }, 0);
@@ -19108,6 +19374,102 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
   }
   function __rectFromBox(b) {
     return b ? new DOMRect(b.x - __scrollPos[0], b.y - __scrollPos[1], b.w, b.h) : new DOMRect(0, 0, 0, 0);
+  }
+
+  // Set once some element laid out has a transform.
+  var __anyTransform = false;
+  // A transform list as a 4x4 matrix (row by row), null for `none` or a list
+  // Chrome would not take. Percentages are of the box.
+  function __transform4(src, w, h, fs) {
+    src = __s_trim(String(src == null ? '' : src));
+    if (!src || /^none$/i.test(src)) return null;
+    const mul = (a, b) => { const o = []; for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) o.push(a[i * 4] * b[j] + a[i * 4 + 1] * b[4 + j] + a[i * 4 + 2] * b[8 + j] + a[i * 4 + 3] * b[12 + j]); return o; };
+    const ang = (t) => { const n = parseFloat(t || '0'); return /grad$/i.test(t) ? n * Math.PI / 200 : /rad$/i.test(t) ? n : /turn$/i.test(t) ? n * 2 * Math.PI : n * Math.PI / 180; };
+    const px = (t, of) => (t == null ? 0 : __lengthPx(t, fs, of) || 0);
+    const spin = (x, y, z, a) => {
+      const l = Math.hypot(x, y, z), c = Math.cos(a), s = Math.sin(a), t = 1 - c;
+      if (!l) return [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+      x /= l; y /= l; z /= l;
+      return [t * x * x + c, t * x * y - s * z, t * x * z + s * y, 0, t * x * y + s * z, t * y * y + c, t * y * z - s * x, 0, t * x * z - s * y, t * y * z + s * x, t * z * z + c, 0, 0, 0, 0, 1];
+    };
+    const flat = (a, b, c, d, e, f) => [a, c, 0, e, b, d, 0, f, 0, 0, 1, 0, 0, 0, 0, 1];
+    const move = (x, y, z) => [1, 0, 0, x, 0, 1, 0, y, 0, 0, 1, z, 0, 0, 0, 1];
+    const size = (x, y, z) => [x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, 0, 0, 0, 1];
+    let M = null, m;
+    const re = /([a-z0-9]+)\(((?:[^()]|\([^()]*\))*)\)/gi;
+    while ((m = re.exec(src))) {
+      const v = __s_split(__s_trim(m[2]), /\s*,\s*|\s+(?![^(]*\))/), n = v.map(parseFloat);
+      let t;
+      switch (__s_toLowerCase(m[1])) {
+        case 'matrix': if (n.length !== 6) return null; t = flat(...n); break;
+        case 'matrix3d': if (n.length !== 16) return null; t = [0, 4, 8, 12, 1, 5, 9, 13, 2, 6, 10, 14, 3, 7, 11, 15].map((i) => n[i]); break;
+        case 'translate': t = move(px(v[0], w), px(v[1], h), 0); break;
+        case 'translatex': t = move(px(v[0], w), 0, 0); break;
+        case 'translatey': t = move(0, px(v[0], h), 0); break;
+        case 'translatez': t = move(0, 0, px(v[0], null)); break;
+        case 'translate3d': t = move(px(v[0], w), px(v[1], h), px(v[2], null)); break;
+        case 'scale': t = size(n[0], n.length > 1 ? n[1] : n[0], 1); break;
+        case 'scalex': t = size(n[0], 1, 1); break;
+        case 'scaley': t = size(1, n[0], 1); break;
+        case 'scalez': t = size(1, 1, n[0]); break;
+        case 'scale3d': t = size(n[0], n[1], n[2]); break;
+        case 'rotate': case 'rotatez': t = spin(0, 0, 1, ang(v[0])); break;
+        case 'rotatex': t = spin(1, 0, 0, ang(v[0])); break;
+        case 'rotatey': t = spin(0, 1, 0, ang(v[0])); break;
+        case 'rotate3d': t = spin(n[0], n[1], n[2], ang(v[3])); break;
+        case 'skew': t = flat(1, Math.tan(ang(v[1])), Math.tan(ang(v[0])), 1, 0, 0); break;
+        case 'skewx': t = flat(1, 0, Math.tan(ang(v[0])), 1, 0, 0); break;
+        case 'skewy': t = flat(1, Math.tan(ang(v[0])), 0, 1, 0, 0); break;
+        case 'perspective': {
+          const d = __lengthPx(v[0], fs, null);
+          t = size(1, 1, 1);
+          if (d != null) t[14] = -1 / Math.max(1, d);
+          break;
+        }
+        default: return null;
+      }
+      M = M ? mul(M, t) : t;
+    }
+    return M && M.every((x) => x === x) ? M : null;
+  }
+  const __originPx = (raw, w, h, fs) => {
+    const v = raw == null ? [] : __s_split(__s_toLowerCase(__s_trim(String(raw))), /\s+/);
+    if (/^(top|bottom)$/.test(v[0]) || /^(left|right)$/.test(v[1])) v.unshift(v.length > 1 ? v.splice(1, 1)[0] : 'center');
+    const one = (t, of) => (t == null || t === 'center' ? of / 2 : t === 'left' || t === 'top' ? 0 : t === 'right' || t === 'bottom' ? of : __lengthPx(t, fs, of) || 0);
+    return [one(v[0], w), one(v[1], h)];
+  };
+  // Chrome's bound for a mapped coordinate.
+  const __MAPPED_MAX = 340282327376181848531187106054144;
+  // The box as the page sees it: its corners through the transforms on it and
+  // above it, then their bounds, in floats as Blink's quads are.
+  function __rectSeen(el, b) {
+    if (!b || !__anyTransform) return __rectFromBox(b);
+    let pts = null;
+    for (let e = el; e && e.__ptType === ELEMENT_NODE; e = __styleParent(e)) {
+      const eb = e.__ptBox;
+      if (!eb || (e.__ptNS === 'http://www.w3.org/2000/svg' && e.__ptLocal !== 'svg')) continue;
+      const cs = __cascadeFor(e);
+      const own = cs.get('transform'), tr = cs.get('translate'), ro = cs.get('rotate'), sc = cs.get('scale');
+      if (own == null && tr == null && ro == null && sc == null) continue;
+      if (eb.inline && __displayOf(e) === 'inline' && !__ATOMIC_TAGS.has(e.__ptLocal)) continue;
+      const has = (v) => v != null && !/^none$/i.test(__s_trim(String(v)));
+      const list = (v) => __s_split(__s_trim(String(v)), /\s+/).join();
+      const fs = __usedFontSize(e);
+      const M = __transform4((has(tr) ? 'translate3d(' + list(tr) + ') ' : '') + (has(ro) ? 'rotate(' + ro + ') ' : '') + (has(sc) ? 'scale(' + list(sc) + ') ' : '') + (has(own) ? own : ''), eb.w, eb.h, fs);
+      if (!M) continue;
+      if (!pts) pts = [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]];
+      const o = __originPx(cs.get('transform-origin'), eb.w, eb.h, fs), ox = eb.x + o[0], oy = eb.y + o[1];
+      pts = pts.map(([x, y]) => {
+        x -= ox; y -= oy;
+        const k = M[12] * x + M[13] * y + M[15] || 1;
+        return [(M[0] * x + M[1] * y + M[3]) / k + ox, (M[4] * x + M[5] * y + M[7]) / k + oy];
+      });
+    }
+    if (!pts) return __rectFromBox(b);
+    const f = (v) => Math.fround(Math.max(-__MAPPED_MAX, Math.min(__MAPPED_MAX, v)));
+    const xs = pts.map((p) => f(p[0] - __scrollPos[0])), ys = pts.map((p) => f(p[1] - __scrollPos[1]));
+    const x = Math.min(...xs), y = Math.min(...ys);
+    return new DOMRect(x, y, Math.fround(Math.max(...xs) - x), Math.fround(Math.max(...ys) - y));
   }
 
   function __elementFromPoint(x, y) {

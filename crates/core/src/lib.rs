@@ -586,6 +586,7 @@ fn build_bootstrap(profile: &StealthProfile) -> String {
         // Window name order last: enumeration follows creation order, and any layer
         // that defines a name shifts it.
         ("window_order", nokk_stealth::window_order_script()),
+        ("window_attributes", nokk_stealth::window_attributes_script().to_string()),
         // Only when building the V8 snapshot (the builder defines `__pt_lateNames`): what
         // V8 installs on restore (SharedArrayBuffer, WebAssembly, Float16Array,
         // DisposableStack…) the bootstrap never saw, so redo for it what it would have done.
@@ -14974,6 +14975,94 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
 
     /// `Range` and `Selection` keep real boundaries: text, live updates, word
     /// moves, and the editing commands built on them.
+    #[tokio::test]
+    async fn rects_follow_transforms_and_content_width() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", r#"<!doctype html><style>
+            body { margin: 0 } div { height: 40px }
+            #a { transform: skewY(23.1753218deg) }
+            #b { transform: perspective(12890px) translateZ(101.5px) }
+            #c { border: 2.715px solid; padding: 3.98px; width: 100px }
+            #d { position: absolute; left: 10px; top: 5px } #d span { display: inline-block; width: 72px; height: 9px }
+            #e { position: fixed; right: 0; width: 50px } #w { width: 800px }
+            table { border: 2pt solid } td { width: 30px; height: 10px }
+            </style><div id=w><div id=a></div><div id=b></div><div id=c></div><div id=d><span></span></div><div id=e></div></div>
+            <table id=t><tr><td></td><td></td></tr></table>"#).await.unwrap();
+        let out = ctx
+            .evaluate(
+                r#"['a', 'b', 'c', 'd', 'e', 't'].map((n) => {
+                  const r = document.getElementById(n).getBoundingClientRect();
+                  return [n === 'e' ? innerWidth - r.right : r.left, r.width, r.height].map((v) => Math.round(v * 1e4) / 1e4).join();
+                }).join('|')"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(out, serde_json::json!("0,800,382.4727|-3.1747,806.3495,40.3175|0,111.9375,51.9375|10,72,40|0,50,40|0,74,20"));
+    }
+
+    #[tokio::test]
+    async fn window_attributes_are_accessors() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", "<!doctype html><body><iframe></iframe></body>").await.unwrap();
+        let out = ctx
+            .evaluate(
+                r#"(() => {
+                  const kind = (w, k) => { const d = Object.getOwnPropertyDescriptor(w, k); return d.get ? d.get.name + (d.set ? '/' + d.set.name : '') : 'value'; };
+                  const f = frames[0], o = [];
+                  for (const w of [window, f]) o.push(['innerWidth', 'navigator', 'onclick', 'name', 'parent'].map((k) => kind(w, k)).join());
+                  const g = Object.getOwnPropertyDescriptor(window, 'innerWidth').get;
+                  o.push([g.call(undefined) === innerWidth, g.call(f) === f.innerWidth, f.parent === window, f.frameElement.localName].join());
+                  try { g.call({}); } catch (e) { o.push(e.name + ': ' + e.message); }
+                  onclick = 5; const a = onclick; onclick = () => 1; o.push([a, typeof onclick].join());
+                  navigator = 1; innerWidth = 7; o.push([typeof navigator, innerWidth, kind(window, 'innerWidth')].join());
+                  addEventListener('x', (e) => o.push(event === e)); dispatchEvent(new Event('x')); o.push(event === undefined);
+                  return o.join('|');
+                })()"#,
+            )
+            .await
+            .unwrap();
+        let kinds = "get innerWidth/set innerWidth,get navigator,get onclick/set onclick,get name/set name,get parent/set parent";
+        assert_eq!(out, serde_json::json!(format!("{kinds}|{kinds}|true,true,true,iframe|TypeError: Illegal invocation|,function|object,7,value|true|true")));
+    }
+
+    #[tokio::test]
+    async fn selection_does_not_move_in_a_frame_without_a_box() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", "<!doctype html><body><section id=host></section></body>").await.unwrap();
+        let out = ctx
+            .evaluate(
+                r#"(() => {
+                  document.getElementById('host').attachShadow({ mode: 'closed' });
+                  const run = (parent, css) => {
+                    const f = document.createElement('iframe');
+                    f.style = css; f.width = 200; f.height = 100;
+                    parent.appendChild(f);
+                    f.getBoundingClientRect();
+                    const d = f.contentDocument, s = d.getSelection(), v = d.createElement('div');
+                    v.contentEditable = 'true'; v.textContent = 'abc def'; d.body.appendChild(v);
+                    s.collapse(v.firstChild, 0); s.modify('move', 'forward', 'word');
+                    const at = s.focusOffset;
+                    v.innerHTML = '<b>abc</b> def';
+                    const t = v.firstChild.firstChild;
+                    s.setBaseAndExtent(t, 0, t, 3);
+                    const r = [at, d.queryCommandState('bold'), d.queryCommandEnabled('bold'), s.toString()].join();
+                    f.remove();
+                    return r;
+                  };
+                  return [run(document.body, 'position:fixed;left:-1000px'), run(document.body, 'display:none'), run(document.getElementById('host'), 'position:fixed;left:-1000px')].join('|');
+                })()"#,
+            )
+            .await
+            .unwrap();
+        assert_eq!(out, serde_json::json!("3,true,true,abc|0,false,false,|0,false,false,"));
+    }
+
     #[tokio::test]
     async fn ranges_selection_and_editing_commands_work() {
         let _serial = serial().await;
