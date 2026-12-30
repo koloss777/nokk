@@ -16612,8 +16612,9 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     // A flex item is blockified whatever its `display`; its height is the line,
     // not the ink.
     const forcedW = !!(forced && forced.w != null);
-    const inlineish = __INLINEISH.test(display) && !(forced && forced.block);
     const position = __s_toLowerCase(String(cs.get('position') || 'static'));
+    const outOfFlow = position === 'absolute' || position === 'fixed';
+    const inlineish = __INLINEISH.test(display) && !(forced && forced.block) && !(outOfFlow && (position === 'fixed' || (forced && forced.cb)));
 
     // UA margins side by side: an author's `margin-bottom: 0` keeps the
     // UA's top margin.
@@ -16639,7 +16640,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       }
     }
     // `box-sizing: border-box`: the size includes padding and border.
-    const bbox = /^border-box$/i.test(__s_trim(String(cs.get('box-sizing') || (tag === 'table' ? 'border-box' : ''))));
+    const bbox = /^border-box$/i.test(__s_trim(String(cs.get('box-sizing') || (tag === 'table' || tag === 'button' || tag === 'select' || tag === 'progress' || tag === 'meter' || (ua && (ua.label || ua.w === 13)) ? 'border-box' : ''))));
     const inW = (v) => (v == null ? null : bbox ? Math.max(0, v - pl - pr - bl - br) : v);
     const inH = (v) => (v == null ? null : bbox ? Math.max(0, v - pt_ - pb - bt - bb) : v);
     // Percent heights are relative to the parent's set height; the root's is
@@ -16647,7 +16648,6 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     const up = el.__ptParent;
     // An absolute child resolves percentages against the containing block the
     // parent passed (its padding box), not the page.
-    const outOfFlow = position === 'absolute' || position === 'fixed';
     const __cb = position === 'fixed' ? { x: 0, y: 0, w: LAYOUT.W, h: LAYOUT.H } : outOfFlow && forced && forced.cb ? forced.cb : null;
     const baseH = __cb && __cb.h != null ? __cb.h : (up && up.__ptType === ELEMENT_NODE
       ? (up.__ptDefH != null ? up.__ptDefH : null) : LAYOUT.H);

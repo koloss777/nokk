@@ -15916,6 +15916,10 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
       // fetches its URL (or runs it as a Worker) expects its own bytes back, and
       // handing out a URL that resolves to nothing breaks that silently.
       static createObjectURL(obj) {
+        const pre = "Failed to execute 'createObjectURL' on 'URL': ";
+        if (!arguments.length) throw __pt_mkErr(TypeError, pre + '1 argument required, but only 0 present.');
+        const M = globalThis.MediaSource;
+        if (!(obj instanceof globalThis.Blob) && Object.prototype.toString.call(obj) !== '[object Blob]' && Object.prototype.toString.call(obj) !== '[object File]' && !(M && obj instanceof M)) throw __pt_mkErr(TypeError, pre + 'Overload resolution failed.');
         // The URL shape is part of the fingerprint: the browser uses
         // `blob:<origin>/<uuid>`, not a short counter. A worker sees it as its
         // `location.href`, and pages send it to the collector.
@@ -15923,7 +15927,10 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
         (globalThis.__pt_blobs || (globalThis.__pt_blobs = new Map())).set(u, obj);
         return u;
       }
-      static revokeObjectURL(u) { if (globalThis.__pt_blobs) globalThis.__pt_blobs.delete(String(u)); }
+      static revokeObjectURL(u) {
+        if (!arguments.length) throw __pt_mkErr(TypeError, "Failed to execute 'revokeObjectURL' on 'URL': 1 argument required, but only 0 present.");
+        if (globalThis.__pt_blobs) globalThis.__pt_blobs.delete(String(u));
+      }
     }
     globalThis.URL = URL;
   }
