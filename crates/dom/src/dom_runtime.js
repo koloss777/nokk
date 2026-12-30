@@ -4054,6 +4054,7 @@
   }
   evtAccessors(WebGLContextEvent, ['statusMessage']);
 
+  const __ptRawTarget = (ev) => { const t = ev.target; return t && t.__ptShadow && ev.isTrusted ? null : t; };
   class UIEvent extends Event {
     constructor(type, init) {
       super(type, init); init = init || {};
@@ -4063,10 +4064,11 @@
       // mouse input sets it (InputDeviceCapabilities, see __pt_mouse).
       this.__ptE.sourceCapabilities = init.sourceCapabilities || null;
       this.__ptE.which = init.which || 0;
+      this.__ptE.pseudoTarget = null;
     }
     initUIEvent(type, bubbles, cancelable, view, detail) { __evInit(this, arguments, 'initUIEvent', 'UIEvent', () => ({ view: view || null, detail: detail | 0 })); }
   }
-  evtAccessors(UIEvent, ['detail', 'view', 'which', 'sourceCapabilities']);
+  evtAccessors(UIEvent, ['detail', 'view', 'which', 'sourceCapabilities', 'pseudoTarget']);
 
   const MODS = ['ctrlKey', 'shiftKey', 'altKey', 'metaKey'];
   const modifierState = function (k) {
@@ -4094,8 +4096,10 @@
         which: (init.button || 0) + 1,
       });
     }
-    get fromElement() { const t = this.type; return t === 'mouseover' || t === 'mouseenter' || t === 'pointerover' || t === 'pointerenter' ? this.relatedTarget : this.target; }
-    get toElement() { const t = this.type; return t === 'mouseout' || t === 'mouseleave' || t === 'pointerout' || t === 'pointerleave' ? this.relatedTarget : this.target; }
+    // mouse_event.cc: only mouseout and mouseleave swap the two. The target is
+    // the raw one, hidden from a listener outside its shadow tree.
+    get fromElement() { return /^mouse(out|leave)$/.test(this.type) ? __ptRawTarget(this) : this.relatedTarget; }
+    get toElement() { return /^mouse(out|leave)$/.test(this.type) ? this.relatedTarget : __ptRawTarget(this); }
     getModifierState(k) { return modifierState.call(this, k); }
     initMouseEvent(type, bubbles, cancelable, view, detail, sx, sy, cx, cy, ctrl, alt, shift, meta, button, related) {
       __evInit(this, arguments, 'initMouseEvent', 'MouseEvent', () => {
