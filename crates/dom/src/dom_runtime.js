@@ -9689,7 +9689,6 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       } catch (e) {}
     };
     def('requestStorageAccess', function requestStorageAccess(types) {
-      globalThis.__ptStorageAccess = true;
       if (types && typeof types === 'object') {
         const handle = {};
         for (const k of Object.keys(types)) if (types[k]) handle[k] = true;
@@ -9702,7 +9701,6 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       return Promise.resolve(true);
     });
     def('requestStorageAccessFor', function requestStorageAccessFor() {
-      globalThis.__ptStorageAccess = true;
       return Promise.resolve(undefined);
     });
   } catch (e) {}

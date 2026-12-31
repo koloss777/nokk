@@ -345,6 +345,10 @@ pub struct Request {
     /// Chrome adds `sec-fetch-storage-access` there; the Cloudflare challenge
     /// runs in such a frame and its deciding first POST carries the header.
     pub third_party: bool,
+    /// The request comes from a worker's own code. Blink adds client hints in
+    /// the frame's fetch context only, so a worker sends none, not even the
+    /// default `sec-ch-ua` three.
+    pub from_worker: bool,
     /// The engine's own tag for who asked (a frame's context); the network
     /// layer does not read it.
     pub context: Option<usize>,
@@ -803,7 +807,7 @@ pub fn referrer_policy_token(value: &str) -> Option<String> {
 /// Whether two URLs are the same site: same scheme and the same registrable
 /// domain by the public suffix list (or the same host where there is none, as
 /// for an IP address).
-fn same_site_of(a: &str, b: &str) -> bool {
+pub fn same_site_of(a: &str, b: &str) -> bool {
     let parts = |u: &str| -> Option<(String, String)> {
         let parsed = url::Url::parse(u).ok()?;
         let host = parsed.host_str()?.to_ascii_lowercase();
@@ -873,7 +877,8 @@ impl FingerprintClient {
             rb = rb.header("accept-encoding", "identity;q=1, *;q=0").header("range", "bytes=0-");
         }
         let language = self.accept_language.read().ok().and_then(|g| g.clone());
-        if preflight {
+        let no_hints = preflight || req.from_worker;
+        if no_hints {
             rb = rb.default_headers(false);
             for name in ["user-agent", "accept-encoding", "accept-language"] {
                 let own = if name == "accept-language" { language.clone() } else { None };
@@ -917,7 +922,7 @@ impl FingerprintClient {
         // frame (Chrome's default delegation policy is `self`).
         let request_origin = origin_of(&req.url);
         let hint_scope = client_hints::secure(&req.url)
-            && !preflight
+            && !no_hints
             && !req.third_party
             && (req.kind == RequestKind::Document || same_origin);
         let mut extra_hints: Vec<&'static str> = match (&request_origin, hint_scope) {
@@ -1008,7 +1013,7 @@ impl FingerprintClient {
         // subresource's page headers, hints and `user-agent` come out of
         // Blink's header hash map, in its slot order (see `client_hints`).
         let subresource = !req.kind.navigates();
-        let sends_hint = |n: &str| client_hints::BASE.contains(&n) || extra_hints.contains(&n);
+        let sends_hint = |n: &str| !no_hints && (client_hints::BASE.contains(&n) || extra_hints.contains(&n));
         if subresource {
             order.insert("content-length");
             let mut names: Vec<String> = req
@@ -1080,8 +1085,10 @@ impl FingerprintClient {
         // A cross-site frame's document is marked too.
         let storage_access = (req.kind == RequestKind::Iframe && site == "cross-site")
             || !req.kind.navigates()
-            && ((req.third_party && same_origin)
-                || (site == "cross-site" && include && !req.omit_credentials));
+                && !preflight
+                && !req.omit_credentials
+                && (same_origin || include)
+                && (req.third_party || site == "cross-site");
         if storage_access {
             rb = rb.header("sec-fetch-storage-access", "active");
         }
@@ -1395,6 +1402,7 @@ mod tests {
             body: None,
             kind: RequestKind::default(),
             third_party: false,
+            from_worker: false,
             user_activated: true,
             doc_hints: Vec::new(),
             urgency: None,

@@ -8924,9 +8924,6 @@ const FETCH_TEMPLATE: &str = r#"(() => {
       // `fetch(url, { referrerPolicy })` overrides the document's policy.
       policy: opts.referrerPolicy ? String(opts.referrerPolicy) : null,
       body, bodyB64,
-      // A frame granted access to its cookies marks its requests: the browser
-      // adds a separate header to them.
-      storageAccess: !!globalThis.__ptStorageAccess,
       kind: wireKind,
       credentials: page ? creds : null,
     };

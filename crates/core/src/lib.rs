@@ -339,6 +339,7 @@ impl EngineInner {
             body: None,
             kind: nokk_net::RequestKind::Xhr,
             third_party: false,
+            from_worker: false,
             user_activated: false,
         };
         match client.send(req).await {
@@ -917,6 +918,7 @@ impl Engine {
             storage,
             doc_hints: std::sync::Mutex::new(Vec::new()),
             doc_policy: std::sync::Mutex::new(HashMap::new()),
+            third_party_docs: std::sync::Mutex::new(std::collections::HashSet::new()),
             frame_init_scripts: std::sync::Mutex::new(Vec::new()),
             worker_init_scripts: std::sync::Mutex::new(Vec::new()),
             init_scripts: std::sync::Mutex::new(Vec::new()),
@@ -1019,6 +1021,7 @@ impl Engine {
             kind: nokk_net::RequestKind::Document,
             // A one-shot fetch is someone asking for an address, like typing one.
             third_party: false,
+            from_worker: false,
             user_activated: true,
         };
         match self.inner.client.send(req).await {
@@ -1131,6 +1134,9 @@ pub struct BrowserContext {
     /// Each document's referrer policy by context: its response's
     /// `Referrer-Policy` header, then a `<meta name="referrer">` in its markup.
     doc_policy: std::sync::Mutex<HashMap<usize, String>>,
+    /// Contexts of frames whose site differs from the top page's, or that sit
+    /// inside such a frame. Every request they make is a third-party one.
+    third_party_docs: std::sync::Mutex<std::collections::HashSet<usize>>,
     /// What outlives a document but not the tab, carried from one document's
     /// context to the next: per origin its `localStorage`, `sessionStorage` and
     /// IndexedDB (`{local, session, idb}`), and under `""` the tab's history
@@ -1995,6 +2001,11 @@ impl BrowserContext {
     /// The referrer policy of the document in `context`, if it set one.
     fn referrer_policy_of(&self, context: usize) -> Option<String> {
         self.doc_policy.lock().ok()?.get(&context).cloned()
+    }
+
+    /// Whether the document of `context` is a third party to the top page.
+    fn is_third_party(&self, context: usize) -> bool {
+        context != self.idx() && self.third_party_docs.lock().map(|s| s.contains(&context)).unwrap_or(false)
     }
 
     /// The policy a document sets: its `Referrer-Policy` header, overridden by
@@ -3884,17 +3895,12 @@ impl BrowserContext {
                     if shared {
                         let _ = self.eval_at(place, child, nokk_stealth::shared_worker_scope_script()).await;
                     }
-                    // The worker scope inherits its creator's storage access
-                    // (`sec-fetch-storage-access: active`), and a blob worker sends no referrer, as in Chrome.
-                    let storage_access = self
-                        .eval_in(index, "globalThis.__ptStorageAccess ? 'yes' : ''")
-                        .await
-                        .is_ok_and(|v| v.as_str() == Some("yes"));
+                    // A blob worker sends no referrer, as in Chrome.
                     let _ = self
                         .eval_at(
                             place,
                             child,
-                            &format!("globalThis.__ptStorageAccess = {storage_access}; globalThis.__ptNoReferrer = {local}; \
+                            &format!("globalThis.__ptNoReferrer = {local}; \
                                       (() => {{ const N = globalThis.__pt_rawGOPN || Object.getOwnPropertyNames, D = globalThis.__pt_rawGOPD || Object.getOwnPropertyDescriptor; \
                                       for (const k of N(globalThis)) {{ if (k.charCodeAt(0) !== 95 || k.charCodeAt(1) !== 95) continue; \
                                       try {{ const d = D(globalThis, k); if (d && d.enumerable && d.configurable) {{ d.enumerable = false; Object.defineProperty(globalThis, k, d); }} }} catch (e) {{}} }} }})();"),
@@ -4431,6 +4437,14 @@ impl BrowserContext {
                 )
             };
             drop(reserved);
+            let top = self.base_url.lock().map(|b| b.clone()).unwrap_or_default();
+            let foreign = [url.as_str(), base]
+                .iter()
+                .any(|u| u.starts_with("http") && !nokk_net::same_site_of(&top, u));
+            if let Ok(mut s) = self.third_party_docs.lock() {
+                // A slot is reused, so the previous frame's mark goes too.
+                if foreign { s.insert(index) } else { s.remove(&index) };
+            }
             // The frame's clock starts at its navigation, not at context construction: the
             // document has already arrived by now.
             let ago = nav_started.elapsed().as_secs_f64() * 1000.0;
@@ -4468,7 +4482,6 @@ impl BrowserContext {
                     index,
                     &format!(
                         "Object.defineProperty(globalThis, '__pt_crossSite', {{ value: {cross}, configurable: true }});\n\
-                         if ({cross}) globalThis.__ptStorageAccess = true;\n\
                          Object.defineProperty(globalThis, '__pt_referrer', {{ value: {0}, configurable: true }});\n\
                          try {{ document.referrer = {0}; }} catch (e) {{}}",
                         js_str(&referrer)
@@ -4982,6 +4995,7 @@ impl BrowserContext {
             let from = op["from"].as_str().filter(|u| u.starts_with("http"));
             let mut req = self.get_request(&url, ty, from);
             req.context = Some(index);
+            req.third_party = self.is_third_party(index);
             req.doc_hints = self.doc_hints_of(index);
             let client = self.client.clone();
             let handle = tokio::spawn(async move { client.send(req).await });
@@ -5586,7 +5600,8 @@ impl BrowserContext {
     fn start_fetch(&self, deliver: Deliver, context: usize, base: &str, r: &Value) -> Option<String> {
         match self.prepare_fetch(context, base, r) {
             Prepared::Settled(js) => Some(js),
-            Prepared::Send(req, mut info) => {
+            Prepared::Send(mut req, mut info) => {
+                req.from_worker = matches!(deliver, Deliver::Worker(..));
                 // A worker's request goes on the worker's timeline, not its owner frame's: in
                 // Chrome a worker fetch does not appear in the frame's performance entries.
                 if matches!(deliver, Deliver::Worker(..)) {
@@ -5842,9 +5857,8 @@ impl BrowserContext {
             kind: Self::wire_kind(&kind).0,
             urgency: Self::wire_kind(&kind).1,
             omit_credentials: Self::wire_kind(&kind).2 || r["credentials"].as_str() == Some("omit"),
-            // The frame was granted access to its cookies: from now on a browser marks its
-            // requests with `sec-fetch-storage-access`.
-            third_party: r["storageAccess"].as_bool().unwrap_or(false),
+            third_party: self.is_third_party(context),
+            from_worker: false,
             user_activated: false,
             initiator,
             // A `fetch()` names its own; otherwise the document's.
@@ -6074,6 +6088,7 @@ impl BrowserContext {
         req.context = Some(context);
         if resource_type != "document" && resource_type != "iframe" {
             req.doc_hints = self.doc_hints_of(context);
+            req.third_party = self.is_third_party(context);
         }
         let started = std::time::Instant::now();
         let sent = self.client.send(req).await;
@@ -6289,6 +6304,7 @@ impl BrowserContext {
             credentials_include: resource_type.ends_with("-cred").then_some(true),
             // A navigation nobody's page asked for is one a person asked for.
             third_party: false,
+            from_worker: false,
             user_activated: resource_type == "document" && referrer.is_none(),
         }
     }
@@ -13681,6 +13697,62 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
         }
         assert_eq!(ctx.evaluate("document.title").await.unwrap(), Value::String("async;timer;".into()));
         assert!(t.elapsed() < std::time::Duration::from_secs(8), "took {:?}", t.elapsed());
+    }
+
+    /// A worker's requests carry no client hints (Blink adds them for frames
+    /// only); any load of a third-party frame, not just `fetch`, is marked with
+    /// its storage access.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn worker_and_third_party_frame_requests_are_marked_as_in_chrome() {
+        let _serial = serial().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                let body = if req.starts_with("get /frame") {
+                    "<script>new Image().src = '/frame-img'</script>".to_string()
+                } else if req.starts_with("get / ") {
+                    format!(
+                        "<iframe src='http://localhost:{port}/frame'></iframe><script>new Image().src = '/page-img'; fetch('/page-fetch'); \
+                         new Worker(URL.createObjectURL(new Blob([\"fetch('http://127.0.0.1:{port}/worker-fetch')\"])))</script>"
+                    )
+                } else {
+                    String::new()
+                };
+                log.lock().unwrap().push(req);
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+        let engine = Engine::new(EngineConfig {
+            pool: PoolConfig { workers: 2, max_live_contexts: 4, max_heap_mb: None },
+            use_real_network: true,
+            ..Default::default()
+        })
+        .expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        let _ = ctx.navigate(&format!("http://127.0.0.1:{port}/")).await;
+        let find = |path: &str| seen.lock().unwrap().iter().find(|r| r.starts_with(&format!("get {path} "))).cloned();
+        let paths = ["/page-img", "/page-fetch", "/worker-fetch", "/frame-img"];
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_secs(8) && paths.iter().any(|p| find(p).is_none()) {
+            let _ = ctx.run_event_loop().await;
+        }
+        let [page_img, page_fetch, worker, frame_img] = paths.map(|p| find(p).unwrap_or_else(|| panic!("no request for {p}")));
+        assert!(page_fetch.contains("sec-ch-ua:"), "{page_fetch}");
+        assert!(!worker.contains("sec-ch-ua"), "{worker}");
+        assert!(worker.contains("user-agent: mozilla") && worker.contains("accept-language:"), "{worker}");
+        assert!(frame_img.contains("sec-fetch-storage-access: active"), "{frame_img}");
+        assert!(!page_img.contains("sec-fetch-storage-access"), "{page_img}");
     }
 
     /// While the parser waits for a script the page lives, as in Chrome 151:
