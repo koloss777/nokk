@@ -13699,6 +13699,28 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
         assert!(t.elapsed() < std::time::Duration::from_secs(8), "took {:?}", t.elapsed());
     }
 
+    /// The console never reads `stack` or `Symbol.toStringTag` of what it is
+    /// given: a page plants getters there to spot an open debugger.
+    #[tokio::test]
+    async fn the_console_reads_no_trap_of_its_arguments() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        let seen = ctx
+            .evaluate(
+                "(() => { const hits = []; \
+                 const trap = (o, k) => Object.defineProperty(o, k, { configurable: true, get() { hits.push(String(k)); return ''; } }); \
+                 for (const m of ['debug', 'log', 'info', 'warn', 'error', 'trace', 'dir', 'dirxml', 'table']) { \
+                   const e = new Error('x'); trap(e, 'stack'); trap(e, Symbol.toStringTag); \
+                   console[m](e); console[m]('%c%o', '', e); console[m]('', { get a() { hits.push('a'); return 1; } }); \
+                   console[m]('', new Proxy({}, { get(t, k) { hits.push('get'); }, ownKeys() { hits.push('ownKeys'); return []; } })); \
+                 } return hits.join(); })()",
+            )
+            .await
+            .unwrap();
+        assert_eq!(seen, Value::String(String::new()));
+    }
+
     /// A worker's requests carry no client hints (Blink adds them for frames
     /// only); any load of a third-party frame, not just `fetch`, is marked with
     /// its storage access.

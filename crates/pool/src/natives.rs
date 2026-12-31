@@ -68,6 +68,7 @@ pub fn install(scope: &mut v8::PinScope) {
     bind(scope, "__pt_parseHtmlDocument", parse_html_document);
     bind(scope, "__pt_digest", digest);
     bind(scope, "__pt_isProxy", is_proxy);
+    bind(scope, "__pt_valueKind", value_kind);
     crate::idb::install(scope);
     bind(scope, "__pt_hmac", hmac_sign);
     bind(scope, "__pt_pbkdf2", pbkdf2_derive);
@@ -2497,6 +2498,41 @@ pub const BOOT_SCRIPT_MARK: &str = "nokk:boot";
 
 /// `__pt_isBoot(fn)`: whether `fn` was compiled from the bootstrap, in any
 /// context of this isolate. Such functions are the engine's and read as native.
+/// `__pt_valueKind(v)`: the internal type of an object, the way V8's console
+/// tells them apart. Runs no page code: `Object.prototype.toString` would call
+/// the page's `Symbol.toStringTag` getter, and a page counts such calls.
+fn value_kind(scope: &mut v8::PinScope<'_, '_>, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
+    let v = args.get(0);
+    let kind = if v.is_proxy() {
+        "Proxy"
+    } else if v.is_native_error() {
+        "Error"
+    } else if v.is_function() {
+        "Function"
+    } else if v.is_reg_exp() {
+        "RegExp"
+    } else if v.is_date() {
+        "Date"
+    } else if v.is_array() {
+        "Array"
+    } else if v.is_string_object() {
+        "String"
+    } else if v.is_number_object() {
+        "Number"
+    } else if v.is_boolean_object() {
+        "Boolean"
+    } else if v.is_big_int_object() {
+        "BigInt"
+    } else if v.is_symbol_object() {
+        "Symbol"
+    } else {
+        "Object"
+    };
+    if let Some(s) = v8::String::new(scope, kind) {
+        rv.set(s.into());
+    }
+}
+
 /// `__pt_isProxy(v)`: whether `v` is a Proxy, without running any of its traps.
 fn is_proxy(_scope: &mut v8::PinScope, args: v8::FunctionCallbackArguments, mut rv: v8::ReturnValue) {
     rv.set_bool(args.get(0).is_proxy());

@@ -1069,28 +1069,33 @@ const ENVIRONMENT_TEMPLATE: &str = r#"(() => {
   const SPOKEN = { log: 1, info: 1, warn: 1, error: 1, debug: 1, trace: 1, assert: 1, dir: 1 };
   const said = [];
   globalThis.__pt_drainConsole = () => said.splice(0);
+  // The internal type; `Object.prototype.toString` and `instanceof` run page
+  // code (a `Symbol.toStringTag` getter, a prototype trap).
+  const kindOf = globalThis.__pt_valueKind;
+  const objTag = Object.prototype.toString;
+  const unbox = { String: String.prototype.valueOf, Number: Number.prototype.valueOf, Boolean: Boolean.prototype.valueOf, BigInt: BigInt.prototype.valueOf, Symbol: Symbol.prototype.valueOf };
   // Display for the log without running page code: the browser console calls
   // no toString/toJSON/getters (except formatting below), and pages measure it.
+  // Reading `stack` in particular is how a page spots an open debugger.
+  const ownValue = (v, k) => { const d = Object.getOwnPropertyDescriptor(v, k); return d && 'value' in d ? d.value : undefined; };
   const show = (v) => {
     try {
       if (typeof v === 'string') return v;
-      if (v instanceof Error) return String(v.stack || v.message || v);
-      if (typeof v === 'function') return 'function ' + (v.name || '');
       if (typeof v === 'symbol') return v.toString();
-      if (typeof v === 'object' && v !== null) {
-        const tag = Object.prototype.toString.call(v);
-        if (Array.isArray(v)) return 'Array(' + v.length + ')';
-        if (tag !== '[object Object]') return tag;
-        const parts = [];
-        for (const k of __s_slice(Object.keys(v), 0, 12)) {
-          const d = Object.getOwnPropertyDescriptor(v, k);
-          if (!d || !('value' in d)) { parts.push(k + ': (...)'); continue; }
-          const x = d.value;
-          parts.push(k + ': ' + (typeof x === 'string' ? __s_slice(JSON.stringify(x), 0, 60) : typeof x === 'object' && x !== null ? Object.prototype.toString.call(x) : typeof x === 'function' ? 'ƒ' : String(x)));
-        }
-        return '{' + parts.join(', ') + '}';
+      if ((typeof v !== 'object' && typeof v !== 'function') || v === null) return String(v);
+      const kind = kindOf(v);
+      if (kind === 'Error') { const s = ownValue(v, 'stack'), m = ownValue(v, 'message'); return typeof s === 'string' ? s : typeof m === 'string' ? m : '[object Error]'; }
+      if (kind === 'Function') { const n = ownValue(v, 'name'); return 'function ' + (typeof n === 'string' ? n : ''); }
+      if (kind === 'Array') return 'Array(' + v.length + ')';
+      if (kind !== 'Object') return '[object ' + kind + ']';
+      const parts = [];
+      for (const k of __s_slice(Object.keys(v), 0, 12)) {
+        const d = Object.getOwnPropertyDescriptor(v, k);
+        if (!d || !('value' in d)) { parts.push(k + ': (...)'); continue; }
+        const x = d.value;
+        parts.push(k + ': ' + (typeof x === 'string' ? __s_slice(JSON.stringify(x), 0, 60) : typeof x === 'object' && x !== null ? '[object ' + kindOf(x) + ']' : typeof x === 'function' ? '\u0192' : String(x)));
       }
-      return String(v);
+      return '{' + parts.join(', ') + '}';
     } catch (e) { return '?'; }
   };
   // V8 formatting (builtins-console.cc): for log/debug/info/warn/error/trace/
@@ -1148,19 +1153,17 @@ const ENVIRONMENT_TEMPLATE: &str = r#"(() => {
         // page code); Date, function, native error, RegExp -> ToString (their
         // toString is called); arrays element-wise joined by commas, null and
         // undefined inside are skipped.
-        const tagOf = (v) => { try { return Object.prototype.toString.call(v); } catch (e) { return '[object Object]'; } };
-        // By internal tag, not instanceof: objects from another window (the
-        // widget logs to its srcdoc frame's console) would not match otherwise.
-        const viaToString = (v) => { if (typeof v === 'function') return true; const t = tagOf(v); return t === '[object Date]' || t === '[object RegExp]' || t === '[object Error]'; };
         const str = (v, depth, inArray) => {
           try {
             if (v === null || v === undefined) return inArray ? '' : String(v);
             if (typeof v === 'symbol') return v.toString();
             if (typeof v !== 'object' && typeof v !== 'function') return String(v);
-            { const t = tagOf(v); if (t === '[object String]' || t === '[object Number]' || t === '[object Boolean]' || t === '[object BigInt]') { try { return String(v.valueOf()); } catch (e) { return ''; } } }
-            if (Array.isArray(v)) { if (depth > 3) return ''; const parts = []; for (let i = 0; i < v.length && i < 100; i++) parts.push(str(v[i], depth + 1, true)); return parts.join(','); }
-            if (viaToString(v)) return `${v}`;
-            return tagOf(v);
+            const kind = kindOf(v);
+            if (unbox[kind]) return String(Reflect.apply(unbox[kind], v, []));
+            if (kind === 'Array') { if (depth > 3) return ''; const parts = []; for (let i = 0; i < v.length && i < 100; i++) parts.push(str(v[i], depth + 1, true)); return parts.join(','); }
+            if (kind === 'Proxy') return '[object Proxy]';
+            if (kind === 'Object') return Reflect.apply(objTag, v, []);
+            return `${v}`;
           } catch (e) { return ''; }
         };
         if (args.length > base) texts[base] = str(args[base], 0, false);
@@ -1168,7 +1171,7 @@ const ENVIRONMENT_TEMPLATE: &str = r#"(() => {
         // which already went through ToString above.
         for (let i = base + 1; i < args.length; i++) {
           const v = args[i];
-          if (v !== null && typeof v === 'object' && tagOf(v) === '[object Error]') { try { texts[i] = String(v.toString()); } catch (e) {} }
+          if (v !== null && typeof v === 'object' && kindOf(v) === 'Error') { try { texts[i] = String(v.toString()); } catch (e) {} }
         }
       }
       if (!SPOKEN[name] || said.length > 256) return undefined;
