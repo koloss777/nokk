@@ -959,7 +959,9 @@ const ENVIRONMENT_TEMPLATE: &str = r#"(() => {
     // debugging unexpected reloads.
     let via = '';
     try { via = __s_slice(__s_slice(__s_split(String(new Error().stack || ''), '\n'), 1, 4).join(' | '), 0, 300); } catch (e) {}
-    const op = { url: abs, replace: !!replace, via };
+    // The referrer is the address now: the page may change it back right after
+    // (`history.replaceState` around a `form.submit()`).
+    const op = { url: abs, replace: !!replace, via, from: locState.href };
     if (post) { op.method = 'POST'; op.body = String(post.body); op.contentType = String(post.contentType); }
     navQueue.push(op);
   };

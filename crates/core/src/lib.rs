@@ -2693,7 +2693,7 @@ impl BrowserContext {
                         tracing::debug!(url = %to, via, method = op["method"].as_str().unwrap_or("GET"), body_len = op["body"].as_str().map(|b| b.len()).unwrap_or(0), "page navigated itself");
                         // Boxed: the loop is reached *from* `navigate`, so this
                         // is a recursive async call and needs an indirection.
-                        let from = base.clone();
+                        let from = op["from"].as_str().filter(|u| u.starts_with("http")).map_or_else(|| base.clone(), str::to_string);
                         let from = (!from.is_empty() && from != "about:blank").then_some(from);
                         let post = (op["method"].as_str() == Some("POST")).then(|| (
                             op["contentType"].as_str().unwrap_or("application/x-www-form-urlencoded").to_string(),
@@ -6303,6 +6303,12 @@ impl BrowserContext {
             _ => None,
         };
         if let Some(r) = from {
+            // A page sending itself to its own address revalidates, as a reload does.
+            let bare = |u: &str| u.split('#').next().unwrap_or("").to_string();
+            let here = self.base_url.lock().map(|b| b.clone()).unwrap_or_default();
+            if resource_type == "document" && [&r, &here].iter().any(|u| bare(u) == bare(url)) {
+                headers.insert("Cache-Control".to_string(), "max-age=0".to_string());
+            }
             headers.insert("Referer".to_string(), r);
         }
         Request {
@@ -13717,6 +13723,49 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
         }
         assert_eq!(ctx.evaluate("document.title").await.unwrap(), Value::String("async;timer;".into()));
         assert!(t.elapsed() < std::time::Duration::from_secs(8), "took {:?}", t.elapsed());
+    }
+
+    /// A form's POST navigation carries the page's `Origin`.
+    #[tokio::test]
+    async fn a_form_post_navigation_names_its_origin() {
+        let _serial = serial().await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen: std::sync::Arc<std::sync::Mutex<String>> = Default::default();
+        let log = seen.clone();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let body = if req.starts_with("POST") {
+                    *log.lock().unwrap() = req.to_ascii_lowercase();
+                    "<title>sent</title>"
+                } else {
+                    "<form method=post action=/a><input name=q value=1></form><script>const was = location.href; history.replaceState(null, '', '/a?tk=1'); document.forms[0].submit(); history.replaceState(null, '', was)</script>"
+                };
+                let resp = format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(resp.as_bytes()).await;
+            }
+        });
+        let engine = Engine::new(EngineConfig {
+            pool: PoolConfig { workers: 1, max_live_contexts: 2, max_heap_mb: None },
+            use_real_network: true,
+            ..Default::default()
+        })
+        .expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        let _ = ctx.navigate(&format!("http://127.0.0.1:{port}/a")).await;
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_secs(8) && seen.lock().unwrap().is_empty() {
+            let _ = ctx.run_event_loop().await;
+        }
+        let post = seen.lock().unwrap().clone();
+        assert!(post.contains(&format!("\r\norigin: http://127.0.0.1:{port}\r\n")), "{post}");
+        // The address at the moment of the submit, not after it.
+        assert!(post.contains(&format!("\r\nreferer: http://127.0.0.1:{port}/a?tk=1\r\n")), "{post}");
+        assert!(post.contains("\r\ncache-control: max-age=0\r\n") && post.contains("sec-fetch-site: same-origin"), "{post}");
     }
 
     /// `normalize()` joins texts left to right and carries live ranges along,

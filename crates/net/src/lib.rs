@@ -1003,6 +1003,13 @@ impl FingerprintClient {
                 sent_origin = true;
             }
         }
+        // A form's POST navigation names its origin as well; `null` where the
+        // referrer policy hides it (Fetch, "append a request Origin header").
+        let form_post = req.kind.navigates() && wants_origin && has_referer;
+        if form_post {
+            let shown = asker.is_some_and(|a| referrer_for(a, &req.url, req.referrer_policy.as_deref()).is_some());
+            rb = rb.header("origin", page_origin.as_deref().filter(|_| shown).unwrap_or("null"));
+        }
         let origin_in_map = sent_origin && req.kind.always_origin() && (req.method == "GET" || req.method == "HEAD");
         let mut order = wreq::header::OrigHeaderMap::new();
         if plain_http {
@@ -1043,7 +1050,11 @@ impl FingerprintClient {
             for name in client_hints::blink_map_order(&names) {
                 order.insert(name);
             }
-        } else if !critical_retry {
+        } else {
+            order.insert("content-length");
+            order.insert("cache-control");
+        }
+        if !subresource && !critical_retry {
             for name in client_hints::NAVIGATION_ORDER.iter().filter(|n| sends_hint(n)) {
                 order.insert(*name);
             }
@@ -1056,6 +1067,10 @@ impl FingerprintClient {
             // this, so a script-driven navigation must not carry it.
             rb = rb.header("upgrade-insecure-requests", "1");
             order.insert("upgrade-insecure-requests");
+            if form_post {
+                order.insert("origin");
+                order.insert("content-type");
+            }
             if claims_user {
                 rb = rb.header("sec-fetch-user", "?1");
             }
