@@ -585,7 +585,24 @@ fn image_bytes(
     }
 }
 
-/// `__pt_canvasDrawImage(id, url, dx, dy, dw, dh)` → true when it was drawn.
+/// The tail both image natives share, from argument 2: source rect,
+/// destination rect, matrix, alpha, smoothing, composite mode.
+#[cfg(feature = "render")]
+fn image_args(scope: &mut v8::PinScope, args: &v8::FunctionCallbackArguments) -> ([f32; 4], [f32; 4], crate::canvas::ImagePaint) {
+    let n: [f32; 17] = std::array::from_fn(|i| arg_f32(scope, args.get(i as i32 + 2)));
+    (
+        [n[0], n[1], n[2], n[3]],
+        [n[4], n[5], n[6], n[7]],
+        crate::canvas::ImagePaint {
+            ctm: [n[8], n[9], n[10], n[11], n[12], n[13]],
+            alpha: n[14],
+            smooth: n[15] != 0.0,
+            mode: n[16] as u32,
+        },
+    )
+}
+
+/// `__pt_canvasDrawImage(id, url, …)` → true when it was drawn.
 #[cfg(feature = "render")]
 fn canvas_draw_image(
     scope: &mut v8::PinScope,
@@ -594,14 +611,11 @@ fn canvas_draw_image(
 ) {
     let id = arg_usize(scope, args.get(0)) as u32;
     let url = arg_string(scope, args.get(1));
-    let dx = arg_f32(scope, args.get(2));
-    let dy = arg_f32(scope, args.get(3));
-    let dw = arg_f32(scope, args.get(4));
-    let dh = arg_f32(scope, args.get(5));
-    rv.set_bool(crate::canvas::draw_image(id, &url, dx, dy, dw, dh));
+    let (from, to, how) = image_args(scope, &args);
+    rv.set_bool(crate::canvas::draw_image(id, &url, from, to, &how));
 }
 
-/// `__pt_canvasBlit(dstId, srcId, sx, sy, sw, sh, dx, dy, dw, dh)` → true when drawn.
+/// `__pt_canvasBlit(dstId, srcId, …)` → true when drawn.
 #[cfg(feature = "render")]
 fn canvas_blit(
     scope: &mut v8::PinScope,
@@ -610,15 +624,8 @@ fn canvas_blit(
 ) {
     let dst = arg_usize(scope, args.get(0)) as u32;
     let src = arg_usize(scope, args.get(1)) as u32;
-    let sx = arg_f32(scope, args.get(2));
-    let sy = arg_f32(scope, args.get(3));
-    let sw = arg_f32(scope, args.get(4));
-    let sh = arg_f32(scope, args.get(5));
-    let dx = arg_f32(scope, args.get(6));
-    let dy = arg_f32(scope, args.get(7));
-    let dw = arg_f32(scope, args.get(8));
-    let dh = arg_f32(scope, args.get(9));
-    rv.set_bool(crate::canvas::blit(dst, src, sx, sy, sw, sh, dx, dy, dw, dh));
+    let (from, to, how) = image_args(scope, &args);
+    rv.set_bool(crate::canvas::blit(dst, src, from, to, &how));
 }
 
 /// Standard base64, decoded here so no crate feature has to reach the isolate.

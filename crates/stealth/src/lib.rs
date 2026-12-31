@@ -11497,10 +11497,10 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
       },
       // A real image on the canvas. The bytes stay in Rust, only the URL comes
       // here; if nothing was decoded for it, the caller stamps its own.
-      image(url, dx, dy, dw, dh) {
+      image(url, sx, sy, sw, sh, dx, dy, dw, dh, M, alpha, smooth, mode) {
         sync();
         if (typeof __pt_canvasDrawImage !== 'function') return false;
-        try { return !!__pt_canvasDrawImage(id, String(url), dx, dy, dw, dh); }
+        try { return !!__pt_canvasDrawImage(id, String(url), sx, sy, sw, sh, dx, dy, dw, dh, M[0], M[1], M[2], M[3], M[4], M[5], alpha, smooth ? 1 : 0, mode); }
         catch (e) { return false; }
       },
       solid(x, y, w, h, rgba) {
@@ -11534,12 +11534,12 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
       },
       put(data, x, y, w, h) { sync(); __pt_canvasPutImageData(id, x, y, w, h, data); },
       id() { sync(); return id; },
-      // Canvas onto canvas: the engine copies pixels with scaling and alpha
-      // blending, as the browser does.
-      blit(srcId, sx, sy, sw, sh, dx, dy, dw, dh) {
+      // Canvas onto canvas; without the drawing state it is a plain copy.
+      blit(srcId, sx, sy, sw, sh, dx, dy, dw, dh, M, alpha, smooth, mode) {
         sync();
         if (typeof __pt_canvasBlit !== 'function' || !srcId) return false;
-        try { return !!__pt_canvasBlit(id, srcId, sx, sy, sw, sh, dx, dy, dw, dh); }
+        M = M || [1, 0, 0, 1, 0, 0];
+        try { return !!__pt_canvasBlit(id, srcId, sx, sy, sw, sh, dx, dy, dw, dh, M[0], M[1], M[2], M[3], M[4], M[5], alpha === undefined ? 1 : alpha, smooth ? 1 : 0, mode | 0); }
         catch (e) { return false; }
       },
       read(x, y, w, h, dst) {
@@ -12033,6 +12033,11 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
       'screen','overlay','darken','lighten','color-dodge','color-burn','hard-light','soft-light',
       'difference','exclusion','hue','saturation','color','luminosity'];
     const modeOf = (ctx) => Math.max(0, __s_indexOf(GCO, String(ctx.globalCompositeOperation)));
+    // A fill or stroke colour with `globalAlpha` in it.
+    const inkOf = (ctx, style) => {
+      const c = parseColor(style), ga = +ctx.globalAlpha;
+      return ga >= 1 || !(ga >= 0) ? c : [c[0], c[1], c[2], Math.round(c[3] * ga)];
+    };
     const shadowOf = function (ctx) {
       const col = parseColorRaw(ctx.shadowColor);
       if (!col || !col[3]) return null;
@@ -12251,9 +12256,9 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
         if (W2 < 0) { W2 = -W2; X -= W2; }
         if (H2 < 0) { H2 = -H2; Y -= H2; }
         if (S.native && gradOf(fs)) S.fillOpsGradient([8, X, Y, W2, H2], M, false, encodeGrad(gradOf(fs)), sh, md);
-        else if (S.native) S.fillOps([8, X, Y, W2, H2], M, false, parseColor(fs), sh, md);
-        else solid(x, y, w, h, parseColor(fs));
-        if (!gradOf(fs) && plain() && (+x || 0) <= 0 && (+y || 0) <= 0 &&
+        else if (S.native) S.fillOps([8, X, Y, W2, H2], M, false, inkOf(this, fs), sh, md);
+        else solid(x, y, w, h, inkOf(this, fs));
+        if (!gradOf(fs) && +this.globalAlpha >= 1 && plain() && (+x || 0) <= 0 && (+y || 0) <= 0 &&
             (+w || 0) >= (canvas.width | 0) && (+h || 0) >= (canvas.height | 0)) {
           const c = parseColorFloat(fs);
           uniform = storeColor(c, CS, CT === 'float16');
@@ -12272,7 +12277,7 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
         const X = +x || 0, Y = +y || 0, W2 = +w || 0, H2 = +h || 0;
         if (S.native) {
           S.strokePath(rectVerbs(X, Y, W2, H2),
-            Math.max(0, +this.lineWidth || 1) * tScale(), parseColor(this.strokeStyle),
+            Math.max(0, +this.lineWidth || 1) * tScale(), inkOf(this, this.strokeStyle),
             shadowOf(this), modeOf(this));
           return;
         }
@@ -12280,8 +12285,8 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
         stamp(X, Y, W2, lw); stamp(X, Y + H2 - lw, W2, lw);
         stamp(X, Y, lw, H2); stamp(X + W2 - lw, Y, lw, H2);
       },
-      fillText(t, x, y) { note('fillText|' + __ptJ(t, x, y, this.font, this.fillStyle, this.textAlign, this.textBaseline)); drawText.call(this, t, +x || 0, +y || 0, parseColor(this.fillStyle), false, this.fillStyle); },
-      strokeText(t, x, y) { note('strokeText|' + __ptJ(t, x, y, this.font, this.strokeStyle)); drawText.call(this, t, +x || 0, +y || 0, parseColor(this.strokeStyle), true, this.strokeStyle); },
+      fillText(t, x, y) { note('fillText|' + __ptJ(t, x, y, this.font, this.fillStyle, this.textAlign, this.textBaseline)); drawText.call(this, t, +x || 0, +y || 0, inkOf(this, this.fillStyle), false, this.fillStyle); },
+      strokeText(t, x, y) { note('strokeText|' + __ptJ(t, x, y, this.font, this.strokeStyle)); drawText.call(this, t, +x || 0, +y || 0, inkOf(this, this.strokeStyle), true, this.strokeStyle); },
 
       beginPath() { note('beginPath'); bx0 = by0 = bx1 = by1 = 0; verbs = []; ops = []; sub = false; },
       closePath() { note('closePath'); closeV(); ops.push(4); },
@@ -12323,15 +12328,15 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
         const fs = this.fillStyle;
         const sh = shadowOf(this);
         if (gradOf(fs)) S.fillOpsGradient(ops, M, String(rule) === 'evenodd', encodeGrad(gradOf(fs)), sh, modeOf(this));
-        else S.fillOps(ops, M, String(rule) === 'evenodd', parseColor(fs), sh, modeOf(this));
+        else S.fillOps(ops, M, String(rule) === 'evenodd', inkOf(this, fs), sh, modeOf(this));
       },
       stroke() {
         note('stroke|' + __ptJ(this.strokeStyle, this.lineWidth));
         if (S.native) {
           const ss = this.strokeStyle, g = gradOf(ss);
-          if (!S.strokeOps(ops, M, Math.max(0, +this.lineWidth || 1), g ? [0, 0, 0, 255] : parseColor(ss), g ? encodeGrad(g) : [], shadowOf(this), modeOf(this), capCode(this.lineCap), joinCode(this.lineJoin), +this.miterLimit || 10)) {
+          if (!S.strokeOps(ops, M, Math.max(0, +this.lineWidth || 1), g ? [0, 0, 0, 255] : inkOf(this, ss), g ? encodeGrad(g) : [], shadowOf(this), modeOf(this), capCode(this.lineCap), joinCode(this.lineJoin), +this.miterLimit || 10)) {
             S.strokePath(verbs, Math.max(0, +this.lineWidth || 1) * tScale(),
-              parseColor(ss), shadowOf(this), modeOf(this));
+              inkOf(this, ss), shadowOf(this), modeOf(this));
           }
         } else paintPath();
       },
@@ -12410,9 +12415,14 @@ const FINGERPRINT_TEMPLATE: &str = r#"(() => {
         const from = img && (img.__ptSurf
           || (img.__ptO && img.__ptO.c && img.__ptO.c.__ptSurf)
           || (img.__ptImageBitmap && img.__ptImageBitmap.surf));
-        if (from && S.blit && S.blit(from.id(), sx, sy, sw, sh, x, y, w, h)) return;
+        const nums = arguments.length < 5 ? [x, y] : crop ? [sx, sy, sw, sh, x, y, w, h] : [x, y, w, h];
+        for (let i = 0; i < nums.length; i++) if (!isFinite(nums[i])) return;
+        // A size given as zero draws nothing.
+        if ((arguments.length >= 5 && (!w || !h)) || (crop && (!sw || !sh))) return;
+        const how = [M, +this.globalAlpha, !!this.imageSmoothingEnabled, modeOf(this)];
+        if (from && S.blit && S.blit(from.id(), sx, sy, sw, sh, x, y, w, h, how[0], how[1], how[2], how[3])) return;
         const src = img && (img.currentSrc || img.src);
-        if (src && S.image && S.image(src, x, y, w, h)) return;
+        if (src && S.image && S.image(src, sx, sy, sw, sh, x, y, w, h, how[0], how[1], how[2], how[3])) return;
         stamp(x, y, w || (img && img.width) || 32, h || (img && img.height) || 32);
       },
       putImageData(data, x, y) {

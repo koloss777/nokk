@@ -770,154 +770,154 @@ fn decode_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     Some((w, h, rgba))
 }
 
-/// Draw a remembered image onto a canvas, scaled to `dw`x`dh` at `dx`,`dy`.
+/// How `drawImage` paints: the canvas matrix, `globalAlpha`,
+/// `imageSmoothingEnabled` and the composite mode.
+pub struct ImagePaint {
+    pub ctm: [f32; 6],
+    pub alpha: f32,
+    pub smooth: bool,
+    pub mode: u32,
+}
+
+/// Premultiplied RGBA pixels to draw from.
+struct Source<'a> {
+    w: usize,
+    h: usize,
+    px: &'a [u8],
+}
+
+/// `drawImage` as Chrome paints it: the source rect, clipped to the image, is
+/// mapped to the destination rect and the matrix, sampled at pixel centres
+/// (bilinear when smoothing is on, clamped to the source rect) and laid down
+/// with antialiased edges. Zero sizes mean "the image's own".
 ///
-/// Nearest-neighbour and source-over, which is what a picture drawn at its own
-/// size needs; a challenge reading the pixels back gets the picture it sent.
-pub fn draw_image(id: u32, url: &str, dx: f32, dy: f32, dw: f32, dh: f32) -> bool {
+/// `medium` and `high` smoothing are sampled as `low`: no mipmaps here.
+fn draw_pixels(pm: &mut Pixmap, src: &Source, from: [f32; 4], to: [f32; 4], how: &ImagePaint) -> bool {
+    let (fw, fh) = (src.w as f32, src.h as f32);
+    // A negative size spans the other way; the picture is not mirrored.
+    let norm = |[x, y, w, h]: [f32; 4]| [x.min(x + w), y.min(y + h), w.abs(), h.abs()];
+    let [sx, sy, mut sw, mut sh] = norm(from);
+    if sw == 0.0 && sh == 0.0 {
+        (sw, sh) = (fw, fh);
+    }
+    let [dx, dy, mut dw, mut dh] = norm(to);
+    if dw == 0.0 && dh == 0.0 {
+        (dw, dh) = (sw, sh);
+    }
+    if !(sw > 0.0 && sh > 0.0 && dw > 0.0 && dh > 0.0) {
+        return false;
+    }
+    let (x0, y0, x1, y1) = (sx.max(0.0), sy.max(0.0), (sx + sw).min(fw), (sy + sh).min(fh));
+    if x1 <= x0 || y1 <= y0 {
+        return false;
+    }
+    let (kx, ky) = (dw / sw, dh / sh);
+    let Some(rect) = Rect::from_ltrb(dx + (x0 - sx) * kx, dy + (y0 - sy) * ky, dx + (x1 - sx) * kx, dy + (y1 - sy) * ky) else {
+        return false;
+    };
+    let [a, b, c, d, e, f] = how.ctm;
+    let ctm = Transform::from_row(a, b, c, d, e, f);
+    let Some(back) = ctm.invert() else { return false };
+    let Some(path) = PathBuilder::from_rect(rect).transform(ctm) else { return false };
+    let bb = path.bounds();
+    let (cw, ch) = (pm.width() as i64, pm.height() as i64);
+    let (l, t) = ((bb.left().floor() as i64).max(0), (bb.top().floor() as i64).max(0));
+    let (r, bot) = ((bb.right().ceil() as i64).min(cw), (bb.bottom().ceil() as i64).min(ch));
+    // Off the canvas: modes such as `copy` still clear what they do not cover.
+    if (r <= l || bot <= t) && how.mode == 0 {
+        return true;
+    }
+    // Straight edges get their exact coverage, turned ones the rasterizer's.
+    let mask = if b == 0.0 && c == 0.0 {
+        None
+    } else {
+        let Some(mut m) = tiny_skia::Mask::new(pm.width(), pm.height()) else { return false };
+        m.fill_path(&path, FillRule::Winding, true, Transform::identity());
+        Some(m)
+    };
+    let span = |p: i64, lo: f32, hi: f32| ((p as f32 + 1.0).min(hi) - (p as f32).max(lo)).clamp(0.0, 1.0);
+    let (ix0, iy0) = (x0.floor() as i64, y0.floor() as i64);
+    let (ix1, iy1) = ((x1.ceil() as i64 - 1).max(ix0), (y1.ceil() as i64 - 1).max(iy0));
+    let at = |x: i64, y: i64| -> [f32; 4] {
+        let i = (y.clamp(iy0, iy1) as usize * src.w + x.clamp(ix0, ix1) as usize) * 4;
+        [src.px[i] as f32, src.px[i + 1] as f32, src.px[i + 2] as f32, src.px[i + 3] as f32]
+    };
+    let alpha = how.alpha.clamp(0.0, 1.0);
+    let mut layer = if how.mode == 0 { None } else { Pixmap::new(pm.width(), pm.height()) };
+    let dst = match layer.as_mut() {
+        Some(layer) => layer.pixels_mut(),
+        None => pm.pixels_mut(),
+    };
+    for py in t..bot {
+        for px in l..r {
+            let cover = match &mask {
+                Some(m) => m.data()[(py * cw + px) as usize] as f32 / 255.0,
+                None => span(px, bb.left(), bb.right()) * span(py, bb.top(), bb.bottom()),
+            };
+            if cover <= 0.0 {
+                continue;
+            }
+            let mut p = Point::from_xy(px as f32 + 0.5, py as f32 + 0.5);
+            back.map_point(&mut p);
+            let (u, v) = (sx + (p.x - dx) / kx, sy + (p.y - dy) / ky);
+            let color = if how.smooth {
+                let (u, v) = (u - 0.5, v - 0.5);
+                let (fu, fv) = (u - u.floor(), v - v.floor());
+                let (iu, iv) = (u.floor() as i64, v.floor() as i64);
+                let (p00, p10, p01, p11) = (at(iu, iv), at(iu + 1, iv), at(iu, iv + 1), at(iu + 1, iv + 1));
+                std::array::from_fn(|k| {
+                    (p00[k] * (1.0 - fu) + p10[k] * fu) * (1.0 - fv) + (p01[k] * (1.0 - fu) + p11[k] * fu) * fv
+                })
+            } else {
+                at(u.floor() as i64, v.floor() as i64)
+            };
+            // For source-over coverage scales the source; other modes blend
+            // the whole layer below, where coverage is part of its alpha.
+            let k = alpha * cover;
+            let s: [u8; 4] = color.map(|c| (c * k + 0.5).min(255.0) as u8);
+            let old = dst[(py * cw + px) as usize];
+            let inv = 255 - s[3] as u16;
+            let over = |s: u8, d: u8| (s as u16 + (d as u16 * inv + 127) / 255).min(255) as u8;
+            let a = over(s[3], old.alpha());
+            dst[(py * cw + px) as usize] = tiny_skia::PremultipliedColorU8::from_rgba(
+                over(s[0], old.red()).min(a),
+                over(s[1], old.green()).min(a),
+                over(s[2], old.blue()).min(a),
+                a,
+            )
+            .unwrap_or(old);
+        }
+    }
+    if let Some(layer) = layer {
+        let paint = tiny_skia::PixmapPaint { blend_mode: blend_mode(how.mode), ..Default::default() };
+        pm.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), None);
+    }
+    true
+}
+
+/// Draw a remembered image (see [`remember_image`]).
+pub fn draw_image(id: u32, url: &str, from: [f32; 4], to: [f32; 4], how: &ImagePaint) -> bool {
     IMAGES.with(|m| {
         let m = m.borrow();
         let Some((sw, sh, src)) = m.get(url) else {
             return false;
         };
-        let (sw, sh) = (*sw as i64, *sh as i64);
-        let dw = if dw > 0.0 { dw.round() as i64 } else { sw };
-        let dh = if dh > 0.0 { dh.round() as i64 } else { sh };
-        if dw <= 0 || dh <= 0 {
-            return false;
-        }
-        CANVASES.with(|c| {
-            let mut c = c.borrow_mut();
-            let Some(pm) = c.get_mut(&id) else {
-                return false;
-            };
-            let (cw, ch) = (pm.width() as i64, pm.height() as i64);
-            let dst = pm.pixels_mut();
-            let (ox, oy) = (dx.round() as i64, dy.round() as i64);
-            for ty in 0..dh {
-                let py = oy + ty;
-                if py < 0 || py >= ch {
-                    continue;
-                }
-                let sy = (ty * sh / dh).clamp(0, sh - 1);
-                for tx in 0..dw {
-                    let px = ox + tx;
-                    if px < 0 || px >= cw {
-                        continue;
-                    }
-                    let sx = (tx * sw / dw).clamp(0, sw - 1);
-                    let si = ((sy * sw + sx) * 4) as usize;
-                    let (r, g, b, a) = (src[si], src[si + 1], src[si + 2], src[si + 3]);
-                    let di = (py * cw + px) as usize;
-                    dst[di] = tiny_skia::PremultipliedColorU8::from_rgba(
-                        mul(r, a),
-                        mul(g, a),
-                        mul(b, a),
-                        a,
-                    )
-                    .unwrap_or_else(|| tiny_skia::PremultipliedColorU8::from_rgba(0, 0, 0, 0).unwrap());
-                }
-            }
-            true
-        })
+        let px: Vec<u8> = src.chunks_exact(4).flat_map(|c| [mul(c[0], c[3]), mul(c[1], c[3]), mul(c[2], c[3]), c[3]]).collect();
+        let src = Source { w: *sw as usize, h: *sh as usize, px: &px };
+        CANVASES.with(|c| c.borrow_mut().get_mut(&id).is_some_and(|pm| draw_pixels(pm, &src, from, to, how)))
     })
 }
 
-/// `drawImage(sourceCanvas, …)`: draw one canvas onto another. Chrome accepts
-/// any pixel source (canvas element, `OffscreenCanvas`, `ImageBitmap`);
-/// Cloudflare's collector draws its `OffscreenCanvas` this way.
-///
-/// The source rect is in source coordinates: 9-arg `drawImage` takes a
-/// sub-rectangle (sprite sheets).
-#[allow(clippy::too_many_arguments)]
-pub fn blit(
-    dst_id: u32,
-    src_id: u32,
-    sx: f32,
-    sy: f32,
-    sw_in: f32,
-    sh_in: f32,
-    dx: f32,
-    dy: f32,
-    dw: f32,
-    dh: f32,
-) -> bool {
-    if dst_id == src_id {
-        return false;
-    }
-    // Snapshot the source pixels first: two borrows of one map at once are not
-    // possible, and a copy is simpler than splitting the storage.
-    let src = CANVASES.with(|c| {
-        c.borrow().get(&src_id).map(|pm| {
-            (
-                pm.width() as i64,
-                pm.height() as i64,
-                pm.data().to_vec(),
-            )
-        })
-    });
-    let Some((full_w, full_h, src)) = src else {
+/// Draw one canvas onto another, or onto itself. Chrome accepts any pixel
+/// source (canvas element, `OffscreenCanvas`, `ImageBitmap`).
+pub fn blit(dst_id: u32, src_id: u32, from: [f32; 4], to: [f32; 4], how: &ImagePaint) -> bool {
+    // A copy of the source: two borrows of one map at once are not possible.
+    let src = CANVASES.with(|c| c.borrow().get(&src_id).map(|pm| (pm.width() as usize, pm.height() as usize, pm.data().to_vec())));
+    let Some((w, h, px)) = src else {
         return false;
     };
-    if full_w <= 0 || full_h <= 0 {
-        return false;
-    }
-    // Source rect, defaulting to the whole image.
-    let (ox_s, oy_s) = (sx.round() as i64, sy.round() as i64);
-    let sw = if sw_in > 0.0 { sw_in.round() as i64 } else { full_w };
-    let sh = if sh_in > 0.0 { sh_in.round() as i64 } else { full_h };
-    if sw <= 0 || sh <= 0 {
-        return false;
-    }
-    let dw = if dw > 0.0 { dw.round() as i64 } else { sw };
-    let dh = if dh > 0.0 { dh.round() as i64 } else { sh };
-    if dw <= 0 || dh <= 0 {
-        return false;
-    }
-    CANVASES.with(|c| {
-        let mut c = c.borrow_mut();
-        let Some(pm) = c.get_mut(&dst_id) else {
-            return false;
-        };
-        let (cw, ch) = (pm.width() as i64, pm.height() as i64);
-        let dst = pm.pixels_mut();
-        let (ox, oy) = (dx.round() as i64, dy.round() as i64);
-        for ty in 0..dh {
-            let py = oy + ty;
-            if py < 0 || py >= ch {
-                continue;
-            }
-            let sy = oy_s + (ty * sh / dh).clamp(0, sh - 1);
-            for tx in 0..dw {
-                let px = ox + tx;
-                if px < 0 || px >= cw {
-                    continue;
-                }
-                let sx = ox_s + (tx * sw / dw).clamp(0, sw - 1);
-                if sx < 0 || sx >= full_w || sy < 0 || sy >= full_h {
-                    continue;
-                }
-                let si = ((sy * full_w + sx) * 4) as usize;
-                // Source and destination are both premultiplied, so composite source-over
-                // directly.
-                let (sr, sg, sb, sa) = (src[si], src[si + 1], src[si + 2], src[si + 3]);
-                let di = (py * cw + px) as usize;
-                let old = dst[di];
-                let inv = 255 - sa as u16;
-                let over = |s: u8, d: u8| -> u8 {
-                    (s as u16 + (d as u16 * inv + 127) / 255).min(255) as u8
-                };
-                dst[di] = tiny_skia::PremultipliedColorU8::from_rgba(
-                    over(sr, old.red()),
-                    over(sg, old.green()),
-                    over(sb, old.blue()),
-                    over(sa, old.alpha()),
-                )
-                .unwrap_or(old);
-            }
-        }
-        true
-    })
+    let src = Source { w, h, px: &px };
+    CANVASES.with(|c| c.borrow_mut().get_mut(&dst_id).is_some_and(|pm| draw_pixels(pm, &src, from, to, how)))
 }
 
 /// Straight alpha to premultiplied, the form tiny-skia stores.
@@ -1741,6 +1741,27 @@ mod tests {
             measure_text("😀", 32.0, "sans-serif", false, false).width,
             39.926605224609375
         );
+    }
+
+    #[test]
+    fn a_scaled_image_is_smoothed_and_blended_as_in_chrome() {
+        let plain = |mode| ImagePaint { ctm: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], alpha: 1.0, smooth: true, mode };
+        create(901, 2, 2);
+        put_image_data(901, 0, 0, 2, 2, &[0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 131, 2, 255]);
+        create(902, 257, 158);
+        fill_rect(902, 0.0, 0.0, 257.0, 158.0, [0, 0, 0, 255], &[], 0);
+        assert!(blit(902, 901, [0.0; 4], [0.0, 0.0, 256.0, 256.0], &plain(0)));
+        // Chrome 151, `drawImage(src, 0, 0, 256, 256)`.
+        assert_eq!(get_image_data(902, 107, 157, 1, 1), [63, 33, 0, 255]);
+        assert_eq!(get_image_data(902, 256, 128, 1, 1), [0, 0, 0, 255]);
+        // Without smoothing: the nearest pixel. `copy` clears the rest.
+        let mut hard = plain(9);
+        hard.smooth = false;
+        assert!(blit(902, 901, [0.0; 4], [0.0, 0.0, 100.0, 100.0], &hard));
+        assert_eq!(get_image_data(902, 60, 60, 1, 1), [255, 131, 2, 255]);
+        assert_eq!(get_image_data(902, 200, 60, 1, 1), [0, 0, 0, 0]);
+        destroy(901);
+        destroy(902);
     }
 
     #[test]
