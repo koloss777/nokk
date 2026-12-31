@@ -8465,6 +8465,29 @@ const PERFORMANCE_TEMPLATE: &str = r#"(() => {
   }, configurable: true, enumerable: false });
 
   const __ptByStart = (list) => list.map((e, i) => [e, i]).sort((a, b) => ((Number(a[0].startTime) || 0) - (Number(b[0].startTime) || 0)) || (a[1] - b[1])).map((x) => x[0]);
+  const perfTimingName = (n) => { for (const k of Object.keys(TIMING)) if (k === n) return true; return false; };
+  const perfNumber = (v, pre) => {
+    v = +v;
+    if (!isFinite(v)) throw __pt_mkErr(TypeError, pre + 'The provided double value is non-finite.');
+    return v;
+  };
+  const userEntry = (iface, entryType, name, startTime, duration, detail) => {
+    const e = Object.create((globalThis[iface] || PerformanceEntry).prototype);
+    detail = detail === undefined || detail === null ? null : globalThis.structuredClone(detail);
+    ENTRY_ORDER.set(e, ['name', 'entryType', 'startTime', 'duration', 'navigationId']);
+    putEntry(e, { name, entryType, startTime, duration, navigationId: NAV_ID, detail });
+    entries.push(e); __ptNotify([e]); return e;
+  };
+  // In place: the list is shared with the observers.
+  const dropEntries = (type, name) => {
+    const only = name === undefined ? null : `${name}`;
+    let n = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (e.entryType !== type || (only !== null && e.name !== only)) __pt_write(entries, n++, e);
+    }
+    __pt_write(entries, 'length', n);
+  };
   class Performance {
     now() { return nowMs(); }
     // By start time, as in Chrome (resource entries arrive after they
@@ -8474,30 +8497,63 @@ const PERFORMANCE_TEMPLATE: &str = r#"(() => {
     getEntriesByName(name, type) {
       return __ptByStart(entries.filter((e) => e.name === String(name) && (!type || e.entryType === String(type))));
     }
+    // performance_mark.cc, performance_user_timing.cc (7922).
     mark(name, opts) {
-      const e = Object.create((globalThis.PerformanceMark || PerformanceEntry).prototype);
-      ENTRY_ORDER.set(e, ['name', 'entryType', 'startTime', 'duration', 'navigationId']);
-      putEntry(e, { name: String(name), entryType: 'mark',
-        startTime: (opts && typeof opts.startTime === 'number') ? opts.startTime : nowMs(),
-        duration: 0, navigationId: NAV_ID, detail: (opts && opts.detail) !== undefined ? opts.detail : null });
-      entries.push(e); __ptNotify([e]); return e;
+      const pre = "Failed to execute 'mark' on 'Performance': ";
+      if (!arguments.length) throw __pt_mkErr(TypeError, pre + '1 argument required, but only 0 present.');
+      name = `${name}`;
+      let start = opts == null ? undefined : opts.startTime;
+      if (start !== undefined) {
+        start = perfNumber(start, pre + "Failed to read the 'startTime' property from 'PerformanceMarkOptions': ");
+        if (start < 0) throw __pt_mkErr(TypeError, pre + "'" + name + "' cannot have a negative start time.");
+      } else start = nowMs();
+      if (typeof importScripts === 'undefined' && perfTimingName(name)) {
+        throw __pt_mkErr(DOMException, pre + "'" + name + "' is part of the PerformanceTiming interface, and cannot be used as a mark name.", 'SyntaxError');
+      }
+      return userEntry('PerformanceMark', 'mark', name, start, 0, opts == null ? undefined : opts.detail);
     }
     measure(name, startOrOpts, end) {
-      const e = Object.create((globalThis.PerformanceMeasure || PerformanceEntry).prototype);
-      const from = typeof startOrOpts === 'string'
-        ? (entries.filter((x) => x.name === startOrOpts).pop() || { startTime: 0 }).startTime
-        : (startOrOpts && typeof startOrOpts.start === 'number') ? startOrOpts.start : 0;
-      const to = typeof end === 'string'
-        ? (entries.filter((x) => x.name === end).pop() || { startTime: nowMs() }).startTime
-        : nowMs();
-      ENTRY_ORDER.set(e, ['name', 'entryType', 'startTime', 'duration', 'navigationId']);
-      putEntry(e, { name: String(name), entryType: 'measure', startTime: from,
-                         duration: Math.max(0, to - from), navigationId: NAV_ID, detail: null });
-      entries.push(e); __ptNotify([e]); return e;
+      const pre = "Failed to execute 'measure' on 'Performance': ";
+      if (!arguments.length) throw __pt_mkErr(TypeError, pre + '1 argument required, but only 0 present.');
+      name = `${name}`;
+      let from, to, span, detail;
+      if (startOrOpts !== null && (typeof startOrOpts === 'object' || typeof startOrOpts === 'function')) {
+        const o = { detail: startOrOpts.detail, duration: startOrOpts.duration, end: startOrOpts.end, start: startOrOpts.start };
+        if (o.start !== undefined || o.end !== undefined || o.duration !== undefined || o.detail !== undefined) {
+          const bad = 'If a non-empty PerformanceMeasureOptions object was passed, ';
+          if (end !== undefined) throw __pt_mkErr(TypeError, pre + bad + '|end_mark| must not be passed.');
+          if (o.start === undefined && o.end === undefined) throw __pt_mkErr(TypeError, pre + bad + "at least one of its 'start' or 'end' properties must be present.");
+          if (o.start !== undefined && o.end !== undefined && o.duration !== undefined) throw __pt_mkErr(TypeError, pre + bad + "it must not have all of its 'start', 'duration', and 'end' properties defined");
+        }
+        from = o.start; to = o.end; detail = o.detail;
+        if (o.duration !== undefined) span = perfNumber(o.duration, pre + "Failed to read the 'duration' property from 'PerformanceMeasureOptions': ");
+      } else {
+        if (startOrOpts != null) from = `${startOrOpts}`;
+        if (end !== undefined) to = `${end}`;
+      }
+      const at = (v) => {
+        if (typeof v === 'number') {
+          if (v < 0) throw __pt_mkErr(TypeError, pre + "'" + name + "' cannot have a negative time stamp.");
+          return v;
+        }
+        v = `${v}`;
+        let mark = null;
+        for (const e of entries) if (e.entryType === 'mark' && e.name === v && (!mark || e.startTime >= mark.startTime)) mark = e;
+        if (mark) return mark.startTime;
+        if (!perfTimingName(v)) throw __pt_mkErr(DOMException, pre + "The mark '" + v + "' does not exist.", 'SyntaxError');
+        if (typeof importScripts !== 'undefined') throw __pt_mkErr(TypeError, pre + "When converting a mark name ('" + v + "') to a timestamp given a name that is a read only attribute in the PerformanceTiming interface, the global object has to be a Window object.");
+        const t = timing[v];
+        if (!t) throw __pt_mkErr(DOMException, pre + "'" + v + "' is empty: either the event hasn't happened yet, or it would provide cross-origin timing information.", 'InvalidAccessError');
+        return t - timing.navigationStart;
+      };
+      let a = from === undefined ? 0 : at(from);
+      let b = to === undefined ? nowMs() : at(to);
+      if (span !== undefined) { if (from === undefined) a = b - span; else b = a + span; }
+      return userEntry('PerformanceMeasure', 'measure', name, a, b - a, detail);
     }
-    clearMarks() {}
-    clearMeasures() {}
-    clearResourceTimings() { __pt_write(entries, 'length', 0); }
+    clearMarks(name) { dropEntries('mark', name); }
+    clearMeasures(name) { dropEntries('measure', name); }
+    clearResourceTimings() { dropEntries('resource'); }
     setResourceTimingBufferSize() {}
     // Listeners come from `EventTarget`, which `Performance` inherits; a
     // dummy here gave three extra prototype names vs the browser.
@@ -8616,28 +8672,32 @@ const CRYPTO_TEMPLATE: &str = r#"(() => {
   };
   const raw = (k) => { const r = KEYS.get(k); return r ? r.raw : null; };
 
+  // The browser does the work on its crypto threads and settles the promise
+  // in a task of its own, never in the microtasks of the caller.
+  const addTask = globalThis.__pt_addTask;
+  const done = (v) => new Promise((resolve) => { addTask(() => resolve(v), 0); });
   class SubtleCrypto {
     digest(alg, data) {
       const out = __pt_digest(nameOf(alg), u8(data));
-      return out ? Promise.resolve(buf(out)) : fail('NotSupportedError', 'Unrecognized digest algorithm');
+      return out ? done(buf(out)) : fail('NotSupportedError', 'Unrecognized digest algorithm');
     }
     importKey(format, keyData, algorithm, extractable, usages) {
       if (__s_toLowerCase(String(format)) !== 'raw') return fail('NotSupportedError', 'Only raw import is supported');
-      return Promise.resolve(mkKey(__s_slice(u8(keyData)), norm(algorithm), extractable, usages));
+      return done(mkKey(__s_slice(u8(keyData)), norm(algorithm), extractable, usages));
     }
     exportKey(format, key) {
       const r = KEYS.get(key);
       if (!r) return fail('InvalidAccessError', 'Not a CryptoKey');
       if (__s_toLowerCase(String(format)) !== 'raw') return fail('NotSupportedError', 'Only raw export is supported');
       if (!r.extractable) return fail('InvalidAccessError', 'Key is not extractable');
-      return Promise.resolve(buf(r.raw));
+      return done(buf(r.raw));
     }
     generateKey(algorithm, extractable, usages) {
       const a = norm(algorithm);
       const bits = a.length || (a.name === 'HMAC' ? 256 : 128);
       const bytes = __pt_randomBytes(Math.max(1, Math.ceil(bits / 8)));
       if (!bytes) return fail('OperationError', 'Key generation failed');
-      return Promise.resolve(mkKey(bytes, a, extractable, usages));
+      return done(mkKey(bytes, a, extractable, usages));
     }
     sign(alg, key, data) {
       const k = raw(key);
@@ -8645,7 +8705,7 @@ const CRYPTO_TEMPLATE: &str = r#"(() => {
       if (nameOf(alg) !== 'HMAC') return fail('NotSupportedError', 'Only HMAC signing is supported');
       const r = KEYS.get(key);
       const out = __pt_hmac(hashOf(r.algorithm), k, u8(data));
-      return out ? Promise.resolve(buf(out)) : fail('OperationError', 'Signing failed');
+      return out ? done(buf(out)) : fail('OperationError', 'Signing failed');
     }
     verify(alg, key, signature, data) {
       return this.sign(alg, key, data).then((expected) => {
@@ -8666,7 +8726,7 @@ const CRYPTO_TEMPLATE: &str = r#"(() => {
       if (n === 'AES-GCM') out = __pt_aesgcm(enc, k, u8(alg && alg.iv), u8(alg && alg.additionalData), u8(data));
       else if (n === 'AES-CBC') out = __pt_aescbc(enc, k, u8(alg && alg.iv), u8(data));
       else return fail('NotSupportedError', 'Unrecognized cipher');
-      return out ? Promise.resolve(buf(out)) : fail('OperationError', enc ? 'Encryption failed' : 'Decryption failed');
+      return out ? done(buf(out)) : fail('OperationError', enc ? 'Encryption failed' : 'Decryption failed');
     }
     deriveBits(alg, key, length) {
       const k = raw(key);
@@ -8677,7 +8737,7 @@ const CRYPTO_TEMPLATE: &str = r#"(() => {
       if (n === 'PBKDF2') out = __pt_pbkdf2(hashOf(alg), k, u8(alg && alg.salt), alg && alg.iterations || 1, bytes);
       else if (n === 'HKDF') out = __pt_hkdf(hashOf(alg), k, u8(alg && alg.salt), u8(alg && alg.info), bytes);
       else return fail('NotSupportedError', 'Unrecognized derivation');
-      return out ? Promise.resolve(buf(out)) : fail('OperationError', 'Derivation failed');
+      return out ? done(buf(out)) : fail('OperationError', 'Derivation failed');
     }
     deriveKey(alg, key, derivedAlg, extractable, usages) {
       const a = norm(derivedAlg);

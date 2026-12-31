@@ -3776,6 +3776,7 @@ impl BrowserContext {
     async fn apply_worker_ops(&self, index: usize, base: &str, ops: &[Value]) {
         /// A page that spawns workers without bound would pin contexts forever.
         const MAX_WORKERS: usize = 16;
+        let mut posted: Vec<(u32, nokk_pool::WorkerId, usize, tokio::task::JoinHandle<()>)> = Vec::new();
         for op in ops.iter().take(64) {
             let id = op["id"].as_u64().unwrap_or(0) as u32;
             let key = (index, id);
@@ -3951,7 +3952,8 @@ impl BrowserContext {
                     } else if shared {
                         // The page's connection, once the script is in.
                         let _ = self.eval_at(place, child, "globalThis.__pt_sharedConnect && __pt_sharedConnect()").await;
-                        self.serve_worker_soon(index, id, place, child).await;
+                        let turn = self.start_worker_turn(place, child);
+                        self.serve_worker_soon(index, id, place, child, turn).await;
                     }
                 }
                 "post" => {
@@ -3979,10 +3981,9 @@ impl BrowserContext {
                             let _ = self
                                 .eval_at(place, child, &format!("__pt_workerDeliver({})", js_str(data)))
                                 .await;
-                            // Give the worker a turn right away. The task usually sets a short timer and the
-                            // challenge measures it ("reply in 55 ms"); waiting for the general round added
-                            // our ~30 ms to it.
-                            self.serve_worker_soon(index, id, place, child).await;
+                            // A turn right away, before the next op: opening another worker takes
+                            // tens of ms, and this one's own clock is already running.
+                            posted.push((id, place, child, self.start_worker_turn(place, child)));
                         }
                         None => tracing::debug!(owner = index, worker = id, "worker post: no such worker"),
                     }
@@ -3996,29 +3997,40 @@ impl BrowserContext {
                 _ => {}
             }
         }
+        futures_util::future::join_all(
+            posted
+                .into_iter()
+                .map(|(id, place, child, turn)| self.serve_worker_soon(index, id, place, child, turn)),
+        )
+        .await;
     }
 
-    /// Let the worker finish what is about to happen: a fresh message almost always
-    /// sets a short timer, and the time until it fires is measured.
+    /// Run a worker on its thread for what is about to happen: a fresh message almost
+    /// always sets a short timer, and the time until it fires is measured ("reply in
+    /// 55 ms").
+    fn start_worker_turn(&self, place: nokk_pool::WorkerId, child: usize) -> tokio::task::JoinHandle<()> {
+        // Wait only for the near timer; long ones belong to the general round, or one
+        // worker would delay everyone. The wait runs on the worker's thread: returning
+        // here for every 5 ms step costs more than the step.
+        const NEAR: std::time::Duration = std::time::Duration::from_millis(80);
+        const TURN: std::time::Duration = std::time::Duration::from_millis(150);
+        let engine = self.engine.clone();
+        tokio::spawn(async move {
+            let _ = engine.pool.dispatch(place, move |iso| iso.run_worker_loop(child, WORKER_TASKS, TURN, NEAR)).await;
+        })
+    }
+
+    /// Finish a turn begun by [`Self::start_worker_turn`]: send what the worker asked
+    /// for and bring its replies home.
     async fn serve_worker_soon(
         &self,
         owner: usize,
         id: u32,
         place: nokk_pool::WorkerId,
         child: usize,
+        turn: tokio::task::JoinHandle<()>,
     ) {
-        // Wait only for the near timer; long ones belong to the general round, or one
-        // worker would delay everyone. The wait runs on the worker's thread: returning
-        // here for every 5 ms step costs more than the step.
-        const NEAR: std::time::Duration = std::time::Duration::from_millis(80);
-        const TURN: std::time::Duration = std::time::Duration::from_millis(150);
-        let _ = self
-            .engine
-            .pool
-            .dispatch(place, move |iso| {
-                iso.run_worker_loop(child, 400, TURN, NEAR)
-            })
-            .await;
+        let _ = turn.await;
         // Network requests the task queued (fetch from the worker) go out now: waiting for
         // the general round queued them for up to 1.5 s, which the challenge measured as
         // server response time.
@@ -4090,27 +4102,31 @@ impl BrowserContext {
             .map(|w| w.iter().map(|(k, s)| (*k, s.clone())).collect())
             .unwrap_or_default();
         let mut work = 0usize;
-        for (key, state) in workers {
+        // Keep the turn while the worker has work now or soon. The budget bounds greed so
+        // the page and other contexts do not wait forever. The worker waits on its own
+        // thread: its collector is a chain of 55 ms timers, and a round trip per step costs
+        // more than the step.
+        const WORKER_TURN: std::time::Duration = std::time::Duration::from_millis(500);
+        const NEAR: std::time::Duration = std::time::Duration::from_millis(80);
+        // All turns run at once, as threads do in a browser: a page that splits a job over
+        // several workers sees them finish together. Each is served as its turn ends.
+        let mut turns: futures_util::stream::FuturesUnordered<_> = workers
+            .into_iter()
+            .map(|(key, state)| async move {
+                let (place, child) = (state.worker, state.index);
+                let turn_started = std::time::Instant::now();
+                let ran = self
+                    .engine
+                    .pool
+                    .dispatch(place, move |iso| iso.run_worker_loop(child, WORKER_TASKS, WORKER_TURN, NEAR))
+                    .await;
+                (key, state, turn_started, ran)
+            })
+            .collect();
+        while let Some((key, state, turn_started, ran)) = futures_util::StreamExt::next(&mut turns).await {
             let (owner, id) = key;
             let (place, child) = (state.worker, state.index);
-            // More slices while the worker has work (up to four in a row). One 50 ms slice per
-            // parent iteration stretched a second of worker work over several wall seconds,
-            // and the challenge declared itself expired.
-            let turn_started = std::time::Instant::now();
-            // Keep the turn while the worker has work now or soon. The budget bounds greed so
-            // the page and other contexts do not wait forever. The worker waits on its own
-            // thread: its collector is a chain of 55 ms timers, and a round trip per step costs
-            // more than the step.
-            const WORKER_TURN: std::time::Duration = std::time::Duration::from_millis(500);
-            const NEAR: std::time::Duration = std::time::Duration::from_millis(80);
-            let ran = self
-                .engine
-                .pool
-                .dispatch(place, move |iso| {
-                    iso.run_worker_loop(child, 2_000, WORKER_TURN, NEAR)
-                })
-                .await?
-                .unwrap_or(0);
+            let ran = ran?.unwrap_or(0);
             let slices_ms = turn_started.elapsed().as_millis();
             work += ran as usize;
             // What an idle worker waits on: its own timer (and how soon), or nothing (a promise).
@@ -6726,6 +6742,10 @@ type Preloaded = (
     std::time::Instant,
     tokio::task::JoinHandle<Result<nokk_net::Response, NetError>>,
 );
+
+/// Tasks a worker may run in one turn. The time bounds a turn; the count only
+/// guards against a clock that stands still.
+const WORKER_TASKS: u32 = 1_000_000;
 
 /// Context index of a frame on its own pool thread. Indices are per isolate, so such
 /// a frame is addressed by (thread, index) packed into one tagged number: anything
@@ -13697,6 +13717,70 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
         }
         assert_eq!(ctx.evaluate("document.title").await.unwrap(), Value::String("async;timer;".into()));
         assert!(t.elapsed() < std::time::Duration::from_secs(8), "took {:?}", t.elapsed());
+    }
+
+    /// Workers run at the same time, each from the moment it gets its message,
+    /// and `crypto.subtle` answers in a task of its own, after microtasks.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn workers_run_in_parallel_and_crypto_settles_in_a_task() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig {
+            pool: PoolConfig { workers: 4, max_live_contexts: 8, max_heap_mb: None },
+            ..Default::default()
+        })
+        .expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        ctx.evaluate(
+            "globalThis.log = []; globalThis.spans = []; \
+             crypto.subtle.digest('SHA-256', new Uint8Array(1)).then(() => log.push('digest')); \
+             (async () => { for (let i = 0; i < 50; i++) await 0; log.push('micro'); })(); \
+             const src = `onmessage = async () => { const a = Date.now(); let n = 0; \
+               while (Date.now() - a < 300) { await crypto.subtle.digest('SHA-256', new Uint8Array(64)); n++; } \
+               postMessage([a, Date.now(), n]); }`; \
+             const u = 'data:text/javascript,' + encodeURIComponent(src); \
+             for (let i = 0; i < 2; i++) { const w = new Worker(u); w.onmessage = (e) => spans.push(e.data); w.postMessage(1); } 0",
+        )
+        .await
+        .unwrap();
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_secs(8) && ctx.evaluate("String(spans.length)").await.unwrap() != "2" {
+            let _ = ctx.run_event_loop().await;
+        }
+        assert_eq!(ctx.evaluate("log.join()").await.unwrap(), Value::String("micro,digest".into()));
+        let overlap = ctx.evaluate("Math.min(spans[0][1], spans[1][1]) > Math.max(spans[0][0], spans[1][0])").await.unwrap();
+        assert_eq!(overlap, "true", "{:?}", ctx.evaluate("JSON.stringify(spans)").await);
+        assert_eq!(ctx.evaluate("spans.every((s) => s[2] > 50)").await.unwrap(), "true");
+    }
+
+    /// User timing as in Blink: a cleared mark is gone, clearing resources
+    /// leaves the rest, `measure` refuses an unknown mark.
+    #[tokio::test]
+    async fn user_timing_marks_can_be_cleared_and_measured() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        let out = ctx
+            .evaluate(
+                "(() => { const p = performance, names = () => p.getEntries().filter(e => /^(mark|measure)$/.test(e.entryType)).map(e => e.name).join(); \
+                 const err = (f) => { try { f(); return 'none'; } catch (e) { return e.name + ': ' + e.message; } }; \
+                 const base = p.getEntries().length, o = []; \
+                 p.mark('a'); p.mark('b', { startTime: 5, detail: { x: 1 } }); p.mark('a'); p.clearMarks('a'); o.push(names()); \
+                 const m = p.measure('m', { start: 'b', duration: 3 }); o.push(m.startTime + '+' + m.duration); \
+                 p.clearResourceTimings(); o.push(names()); p.clearMarks(); o.push(names()); p.clearMeasures(); o.push(p.getEntries().length - base); \
+                 o.push(err(() => p.measure('q', 'gone')), err(() => p.mark('q', { startTime: -1 })), err(() => p.mark('domLoading'))); \
+                 return o.join(' | '); })()",
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            out,
+            Value::String(
+                "b | 5+3 | b,m | m | 0 | SyntaxError: Failed to execute 'measure' on 'Performance': The mark 'gone' does not exist. | \
+                 TypeError: Failed to execute 'mark' on 'Performance': 'q' cannot have a negative start time. | \
+                 SyntaxError: Failed to execute 'mark' on 'Performance': 'domLoading' is part of the PerformanceTiming interface, and cannot be used as a mark name."
+                    .into()
+            )
+        );
     }
 
     /// The console never reads `stack` or `Symbol.toStringTag` of what it is
