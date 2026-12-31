@@ -13719,6 +13719,31 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
         assert!(t.elapsed() < std::time::Duration::from_secs(8), "took {:?}", t.elapsed());
     }
 
+    /// `normalize()` joins texts left to right and carries live ranges along,
+    /// calling nothing the page can replace.
+    #[tokio::test]
+    async fn normalize_keeps_live_ranges_in_the_joined_text() {
+        let _serial = serial().await;
+        let engine = Engine::new(EngineConfig::default()).expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        let out = ctx
+            .evaluate(
+                "(() => { const o = [], d = document.createElement('div'), t = document.createTextNode('abcdef'); d.appendChild(t); \
+                 const r = document.createRange(); r.setStart(t, 3); r.setEnd(t, 5); t.splitText(2); \
+                 d.insertBefore(document.createTextNode(''), d.firstChild); d.appendChild(document.createElement('b')).append('x', '', 'y'); \
+                 const mo = new MutationObserver(() => {}); mo.observe(d, { childList: true, characterData: true, subtree: true }); \
+                 for (const k of ['removeChild', 'normalize']) { const f = Node.prototype[k]; let n = 0; Node.prototype[k] = function (...a) { o.push(k); return f.apply(this, a); }; } \
+                 const q = document.createRange(); q.setStart(d, 2); q.collapse(true); \
+                 d.normalize(); \
+                 o.push(r.startContainer === t, r.startOffset, r.endContainer === t, r.endOffset, String(r), d.childNodes.length, d.innerHTML); \
+                 o.push(q.startContainer === t, q.startOffset, mo.takeRecords().map((m) => m.type.slice(0, 5)).join(' ')); \
+                 return o.join('|'); })()",
+            )
+            .await
+            .unwrap();
+        assert_eq!(out, Value::String("normalize|true|3|true|5|de|2|abcdef<b>xy</b>|true|2|child chara child child chara child".into()));
+    }
+
     /// Workers run at the same time, each from the moment it gets its message,
     /// and `crypto.subtle` answers in a task of its own, after microtasks.
     #[tokio::test(flavor = "multi_thread")]

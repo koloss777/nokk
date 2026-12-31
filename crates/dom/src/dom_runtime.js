@@ -4499,6 +4499,33 @@
   // through names a page can wrap: in Chrome neither `appendChild` inside
   // `innerHTML` nor `setAttribute` inside `new Image` is visible.
   const __ptInsert = Node.prototype.insertBefore;
+  const __ptTakeOut = Node.prototype.removeChild;
+  // Text::MergeNextSiblingNodes: left to right, the text grows first (a
+  // characterData record), live range boundaries of the next node move into
+  // it, then the next node goes.
+  const __normalize = (root) => {
+    const kids = root.__ptKids;
+    if (!kids) return;
+    for (let i = 0; i < kids.length; i++) {
+      const cur = kids[i];
+      if (cur.__ptType !== TEXT_NODE) { __normalize(cur); continue; }
+      if (!cur.__ptData.length) { __ptTakeOut.call(root, cur); i--; continue; }
+      let next;
+      while ((next = kids[i + 1]) && next.__ptType === TEXT_NODE) {
+        const at = cur.__ptData.length;
+        if (next.__ptData.length) {
+          __cdReplace(cur, at, 0, next.__ptData);
+          if (__rgLive.length) {
+            __rgEach((b, k) => {
+              if (b[k] === next) { b[k] = cur; b[k + 1] += at; }
+              else if (b[k] === root && b[k + 1] === i + 1) { b[k] = cur; b[k + 1] = at; }
+            });
+          }
+        }
+        __ptTakeOut.call(root, next);
+      }
+    }
+  };
   // A drop-down's options, in tree order (those in its optgroups too).
   function __ptSelOptions(sel) {
     const out = [];
@@ -8154,14 +8181,7 @@
       },
     },
     normalize: {
-      value: function normalize() {
-        const kids = this.childNodes;
-        for (let i = kids.length - 1; i > 0; i--) {
-          const cur = kids[i], prev = kids[i - 1];
-          if (cur.__ptType === 3 && prev.__ptType === 3) { prev.data += cur.data; this.removeChild(cur); }
-        }
-        for (const c of this.childNodes) if (c.normalize) __s_normalize(c);
-      },
+      value: function normalize() { __normalize(this); },
     },
     isDefaultNamespace: { value: function isDefaultNamespace(ns) { return ns === 'http://www.w3.org/1999/xhtml'; } },
     lookupNamespaceURI: { value: function lookupNamespaceURI(prefix) { return prefix ? null : 'http://www.w3.org/1999/xhtml'; } },
