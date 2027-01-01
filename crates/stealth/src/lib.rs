@@ -1559,6 +1559,19 @@ const TIMERS_TEMPLATE: &str = r#"(() => {
   Object.defineProperty(globalThis, '__pt_addTask', { value: (fn, delay, front) => {
     return add(fn, delay, false, [], true, front);
   }, configurable: true, enumerable: false });
+  const dropTask = (id) => { const t = q.get(id); if (t) { t.cancelled = true; q.delete(id); } };
+  Object.defineProperty(globalThis, '__pt_dropTask', { value: dropTask, configurable: true, enumerable: false });
+  // A request's deadline; returns its canceller. Overslept (the thread was busy), it
+  // lets an answer that came meanwhile go first. Fast timers skip waits, so they
+  // would fail every request: no deadline there.
+  Object.defineProperty(globalThis, '__pt_deadline', { value: (fn, ms) => {
+    if (FAST) return () => {};
+    const due = clock() + ms;
+    let id = add(() => {
+      if (clock() - due > 20) id = add(fn, 50, false, [], true); else fn();
+    }, ms, false, [], true);
+    return () => dropTask(id);
+  }, configurable: true, enumerable: false });
   globalThis.queueMicrotask = (fn) => { Promise.resolve().then(fn); };
   // Animation frames have their own counter: the page's first
   // `requestAnimationFrame` returns 1 even after timers were created.
@@ -8894,7 +8907,32 @@ const FETCH_TEMPLATE: &str = r#"(() => {
   // page's subresources are others and must not go through the page-visible
   // `fetch` (a page that wraps it saw XHRs and beacons there, with our tag).
   // `kind` tells the engine the destination: fetch, xhr, beacon, image...
+  // `ctl.id` is the request on its way, for `cancelFetch`.
+  const cancelFetch = (ctl) => {
+    ctl.gone = true;
+    if (!pending.delete(ctl.id)) return;
+    const i = queue.findIndex((r) => r.id === ctl.id);
+    if (i >= 0) queue.splice(i, 1); else queue.push({ id: ctl.id, cancel: true });
+  };
+  Object.defineProperty(globalThis, '__pt_cancelFetch', { value: cancelFetch, configurable: true, enumerable: false });
   const engineFetch = (url, opts, kind) => {
+    let signal = opts && opts.signal;
+    if (signal === undefined && url !== null && typeof url === 'object' && typeof globalThis.__pt_requestParts === 'function') {
+      const parts = globalThis.__pt_requestParts(url);
+      signal = parts && parts.signal;
+    }
+    const st = signal && typeof globalThis.__pt_signalState === 'function' ? globalThis.__pt_signalState(signal) : null;
+    if (!st) return startFetch(url, opts, kind, {});
+    if (st.aborted) return Promise.reject(st.reason);
+    return new Promise((resolve, reject) => {
+      const ctl = {};
+      const stop = () => { cancelFetch(ctl); reject(st.reason); };
+      const over = () => { const i = st.algorithms.indexOf(stop); if (i >= 0) st.algorithms.splice(i, 1); };
+      st.algorithms.push(stop);
+      startFetch(url, opts, kind, ctl).then((v) => { over(); resolve(v); }, (e) => { over(); reject(e); });
+    });
+  };
+  const startFetch = (url, opts, kind, ctl) => {
     opts = opts || {};
     // A Request as the input: its address, method, headers and body, with
     // `init` on top. It was turned into the string "[object Request]".
@@ -8915,14 +8953,14 @@ const FETCH_TEMPLATE: &str = r#"(() => {
     }
     const local = localResponse(url);
     if (local) {
-      const id = fid++;
+      const id = ctl.id = fid++;
       return new Promise((resolve, reject) => {
         pending.set(id, { resolve, reject, url: String(url) });
         __qm(() => globalThis.__pt_fetchResolve(
           id, 200, 'OK', { 'content-type': local.type }, local.body, String(url)));
       });
     }
-    const id = fid++;
+    const id = ctl.id = fid++;
     // Implementation trace (`NOKK_TRACE_ENC=1`): the challenge's fetch requests.
     if (globalThis.__pt_encTrace) { try { (globalThis.__pt_parentConsole || console).error('[fetch] ' + Math.round(performance.now()) + 'ms #' + id + ' ' + (opts.method || 'GET') + ' ' + __s_slice(String(url), 0, 120) + ' opts=' + JSON.stringify({ mode: opts.mode, credentials: opts.credentials, cache: opts.cache, redirect: opts.redirect, headers: headerObj(opts.headers), signal: !!opts.signal, keepalive: opts.keepalive })); } catch (e) {} }
     const hdrs = headerObj(opts.headers);
@@ -8993,6 +9031,7 @@ const FETCH_TEMPLATE: &str = r#"(() => {
       credentials: page ? creds : null,
     };
     const send = () => new Promise((resolve, reject) => {
+      if (ctl.gone) return;
       pending.set(id, { resolve, reject, url: req.url, cors });
       queue.push(req);
     });
@@ -9330,7 +9369,7 @@ const FETCH_TEMPLATE: &str = r#"(() => {
         value: {
           readyState: 0, status: 0, statusText: '', responseText: '', response: '',
           responseType: '', responseURL: '', responseXML: null, withCredentials: false,
-          timeout: 0, headers: {}, respHeaders: {}, aborted: false, upload: up,
+          timeout: 0, headers: {}, respHeaders: {}, run: null, upload: up,
           method: 'GET', url: '', onreadystatechange: null,
         },
         enumerable: false,
@@ -9357,7 +9396,12 @@ const FETCH_TEMPLATE: &str = r#"(() => {
                         'responseURL', 'responseXML', 'upload']) {
       def(name, function () { return this.__ptX[name]; });
     }
-    for (const name of ['responseType', 'withCredentials', 'timeout']) {
+    def('timeout', function () { return this.__ptX.timeout; }, function (v) {
+      const b = this.__ptX;
+      b.timeout = Number(v) >>> 0;
+      if (b.run) arm(this, b.run);
+    });
+    for (const name of ['responseType', 'withCredentials']) {
       def(name, function () { return this.__ptX[name]; }, function (v) { this.__ptX[name] = v; });
     }
     def('onreadystatechange',
@@ -9371,10 +9415,34 @@ const FETCH_TEMPLATE: &str = r#"(() => {
     // the listeners.
     const setState = (self, n) => { __pt_write(self.__ptX, 'readyState', n); fire(self, 'readystatechange'); };
 
+    // `run` is the request between `send()` and its end: whatever ends it clears
+    // the deadline and takes the request off the network.
+    const settle = (b) => { const run = b.run; b.run = null; if (run && run.disarm) run.disarm(); return run; };
+    const blank = (b) => { b.status = 0; b.statusText = ''; b.responseText = ''; b.response = ''; b.responseURL = ''; b.respHeaders = {}; };
+    const fail = (self, type) => {
+      const b = self.__ptX;
+      blank(b);
+      setState(self, 4);
+      fire(self, type); fire(self, 'loadend');
+    };
+    // Counted from `send()`, also when the page sets it later.
+    const arm = (self, run) => {
+      if (run.disarm) { run.disarm(); run.disarm = null; }
+      const b = self.__ptX;
+      if (!b.timeout) return;
+      run.disarm = globalThis.__pt_deadline(() => {
+        if (b.run !== run) return;
+        settle(b); globalThis.__pt_cancelFetch(run.ctl);
+        fail(self, 'timeout');
+      }, Math.max(0, run.at + b.timeout - performance.now()));
+    };
     meth('open', function (method, url) {
       const b = this.__ptX;
+      const run = settle(b);
+      if (run) globalThis.__pt_cancelFetch(run.ctl);
       b.method = __s_toUpperCase(String(method)); b.url = String(url);
-      setState(this, 1);
+      b.headers = {}; blank(b);
+      if (b.readyState !== 1) setState(this, 1);
     });
     meth('setRequestHeader', function (k, v) { this.__ptX.headers[k] = String(v); });
     meth('overrideMimeType', function () {});
@@ -9391,12 +9459,18 @@ const FETCH_TEMPLATE: &str = r#"(() => {
     });
     meth('abort', function () {
       const b = this.__ptX;
-      b.aborted = true; __pt_write(b, 'readyState', 4); b.status = 0;
-      fire(this, 'abort'); fire(this, 'loadend');
+      const run = settle(b);
+      if (run) { globalThis.__pt_cancelFetch(run.ctl); fail(this, 'abort'); }
+      // Silently back to the start, as the spec has it.
+      if (b.readyState === 4) { blank(b); __pt_write(b, 'readyState', 0); }
     });
     meth('send', function (body) {
       const self = this, b = this.__ptX;
+      if (b.readyState !== 1 || b.run) throw __pt_mkErr(globalThis.DOMException, "Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.", 'InvalidStateError');
+      const run = b.run = { ctl: {}, at: performance.now(), disarm: null };
       fire(this, 'loadstart');
+      if (b.run !== run) return;
+      arm(self, run);
       // Mark the request as XHR: the browser's resource list calls it
       // `xmlhttprequest`, not `fetch`, visible from outside.
       // The browser sets the content type itself when the page did not: a
@@ -9417,20 +9491,27 @@ const FETCH_TEMPLATE: &str = r#"(() => {
       const encTrace = !!globalThis.__pt_encTrace;
       const bodyLen = body == null ? 0 : (typeof body === 'string' ? body.length : (body.byteLength || body.size || 0));
       if (encTrace) { try { (globalThis.__pt_parentConsole || console).error('[xhr] ' + Math.round(performance.now()) + 'ms ' + b.method + ' ' + __s_slice(String(b.url), 0, 110) + ' body=' + bodyLen); } catch (e) {} }
-      globalThis.__pt_engineFetch(b.url, { method: b.method, headers, body, credentials: b.withCredentials ? 'include' : 'same-origin' }, 'xhr')
+      startFetch(b.url, { method: b.method, headers, body, credentials: b.withCredentials ? 'include' : 'same-origin' }, 'xhr', run.ctl)
         .then(async (r) => {
-          if (b.aborted) return;
+          if (b.run !== run) return;
           b.status = r.status; b.statusText = r.statusText; b.responseURL = r.url || b.url;
           r.headers.forEach((v, k) => { b.respHeaders[k] = v; });
-          setState(self, 2); setState(self, 3);
+          setState(self, 2);
+          if (b.run !== run) return;
+          setState(self, 3);
+          if (b.run !== run) return;
           // The engine reads the body itself, not through methods a page can replace.
           if (b.responseType === 'arraybuffer') {
             const u = globalThis.__pt_responseBytes && await globalThis.__pt_responseBytes(r);
-            b.response = u ? __s_slice(u.buffer, u.byteOffset, u.byteOffset + u.byteLength) : await r.arrayBuffer();
+            const buf = u ? __s_slice(u.buffer, u.byteOffset, u.byteOffset + u.byteLength) : await r.arrayBuffer();
+            if (b.run !== run) return;
+            b.response = buf;
             b.responseText = '';
           } else {
             const ownText = globalThis.__pt_responseText && globalThis.__pt_responseText(r);
-            b.responseText = ownText ? await ownText : await r.text();
+            const text = ownText ? await ownText : await r.text();
+            if (b.run !== run) return;
+            b.responseText = text;
           }
           if (encTrace) { try { (globalThis.__pt_parentConsole || console).error('[xhr] ' + Math.round(performance.now()) + 'ms resp ' + r.status + ' ' + __s_slice(String(b.url), -40) + ' body=' + bodyLen + ' resp=' + b.responseText.length); } catch (e) {} }
           if (b.responseType !== 'arraybuffer') {
@@ -9438,14 +9519,15 @@ const FETCH_TEMPLATE: &str = r#"(() => {
             catch (e) { b.response = null; }
           }
           const got = b.responseType === 'arraybuffer' ? b.response.byteLength : b.responseText.length;
+          settle(b);
           setState(self, 4);
           fire(self, 'progress', { lengthComputable: true, loaded: got, total: got });
           fire(self, 'load'); fire(self, 'loadend');
         })
         .catch(() => {
-          if (b.aborted) return;
-          b.status = 0; setState(self, 4);
-          fire(self, 'error'); fire(self, 'loadend');
+          if (b.run !== run) return;
+          settle(b);
+          fail(self, 'error');
         });
     });
     globalThis.XMLHttpRequest = xmask(XHR, 'XMLHttpRequest');
@@ -9650,11 +9732,14 @@ const FETCH_TEMPLATE: &str = r#"(() => {
     // `onabort` both hear it. The default reason is a DOMException.
     const SIG = new WeakMap();
     const sig = (o) => { const st = o !== null && typeof o === 'object' ? SIG.get(o) : undefined; if (!st) throw __pt_mkErr(TypeError, 'Illegal invocation'); return st; };
+    Object.defineProperty(globalThis, '__pt_signalState', { value: (o) => SIG.get(o) || null, configurable: true, enumerable: false });
     const reasonOf = (name, msg) => __pt_mkErr(globalThis.DOMException || Error, msg, name);
     const signalAbort = (s, reason) => {
       const st = SIG.get(s);
       if (!st || st.aborted) return;
       st.aborted = true; st.reason = reason;
+      // What the browser itself stops goes before the page's listeners.
+      for (const stop of st.algorithms.splice(0)) stop();
       try {
         const ev = new globalThis.Event('abort');
         if (typeof globalThis.__pt_trustEvent === 'function') globalThis.__pt_trustEvent(ev);
@@ -9665,7 +9750,7 @@ const FETCH_TEMPLATE: &str = r#"(() => {
       for (const dep of st.dependents.splice(0)) signalAbort(dep, reason);
     };
     let AbortSignal;
-    const newSignal = () => { const s = Object.create(AbortSignal.prototype); SIG.set(s, { aborted: false, reason: undefined, onabort: null, dependents: [] }); return s; };
+    const newSignal = () => { const s = Object.create(AbortSignal.prototype); SIG.set(s, { aborted: false, reason: undefined, onabort: null, dependents: [], algorithms: [] }); return s; };
     AbortSignal = globalThis.AbortSignal = class AbortSignal {
       constructor() { throw __pt_mkErr(TypeError, "Failed to construct 'AbortSignal': Illegal constructor"); }
       get aborted() { return sig(this).aborted; }

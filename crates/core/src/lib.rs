@@ -929,6 +929,8 @@ impl Engine {
             pending_scripts: std::sync::Mutex::new(Vec::new()),
             doc_gen: std::sync::atomic::AtomicU64::new(0),
             pending_frames: std::sync::Mutex::new(Vec::new()),
+            nested_frames: std::sync::Mutex::new(HashMap::new()),
+            next_nested_frame: std::sync::atomic::AtomicU32::new(NESTED_FRAME_BASE),
             frame_places: std::sync::Mutex::new(HashMap::new()),
             import_maps: std::sync::Mutex::new(HashMap::new()),
             round_deadline: std::sync::Mutex::new(None),
@@ -1064,6 +1066,9 @@ type Sending = (FetchInfo, tokio::task::JoinHandle<Result<nokk_net::Response, Ne
 
 /// A preload scanner's request: resource type, document, the answer on its way.
 type EarlyLoad = (String, u64, std::time::Instant, tokio::task::JoinHandle<Result<nokk_net::Response, NetError>>);
+
+/// Ids of frames inside frames start here, above any the page hands out itself.
+const NESTED_FRAME_BASE: u32 = 1 << 20;
 
 struct InFlight {
     deliver: Deliver,
@@ -1234,6 +1239,11 @@ pub struct BrowserContext {
     doc_gen: std::sync::atomic::AtomicU64,
     /// Frames opened during a bounded pump whose documents are loading.
     pending_frames: std::sync::Mutex<Vec<PendingFrame>>,
+    /// Frames inside frames: engine-wide id -> (the frame it sits in, its id in that
+    /// frame's own document). Every document numbers its `<iframe>`s from 1; the
+    /// page's numbers serve as they are and have no entry here.
+    nested_frames: std::sync::Mutex<HashMap<u32, (u32, u32)>>,
+    next_nested_frame: std::sync::atomic::AtomicU32,
     /// Each document's import map, by realm index.
     import_maps: std::sync::Mutex<HashMap<usize, importmap::ImportMap>>,
     /// The thread each cross-origin frame being opened will run on, by frame
@@ -1273,6 +1283,8 @@ pub struct FrameInfo {
     pub id: u32,
     pub url: String,
     pub origin: String,
+    /// The frame this one sits in; `None` for the page's own.
+    pub parent: Option<u32>,
 }
 
 /// A live `<iframe>`: its own V8 context on the parent's worker, plus where it
@@ -1843,6 +1855,9 @@ impl BrowserContext {
             .lock()
             .map(|mut f| f.drain().map(|(_, s)| s).collect())
             .unwrap_or_default();
+        if let Ok(mut m) = self.nested_frames.lock() {
+            m.clear();
+        }
         for f in frames {
             self.terminate_workers_of(Some(f.index)).await;
             let (w, raw) = self.route(f.index);
@@ -2747,7 +2762,7 @@ impl BrowserContext {
                 || !ws_ops.is_empty()
                 || !script_ops.is_empty()
                 || self.scripts_pending(index)
-                || self.frames_pending()
+                || self.page_frames_pending()
                 || delivered > 0;
 
             // 5. Perform each fetch off the isolate thread, then settle its
@@ -2862,7 +2877,7 @@ impl BrowserContext {
             // Frame and worker replies are still in flight: wait a bit and give frames a
             // turn instead of declaring idle. A slow page request is not waited for here;
             // it can take the whole request timeout.
-            if self.inflight_awaited() && std::time::Instant::now() < deadline {
+            if (self.inflight_awaited() || self.frames_pending()) && std::time::Instant::now() < deadline {
                 tokio::time::sleep(FRAME_PUMP_EVERY).await;
                 if self.has_frames() {
                     last_frame_pump = std::time::Instant::now();
@@ -3103,6 +3118,79 @@ impl BrowserContext {
         self.frame_docs.lock().ok().and_then(|d| d.get(url).copied())
     }
 
+    /// Where a frame sits: the frame around it (0 is the page) and its id there.
+    pub fn frame_home(&self, id: u32) -> (u32, u32) {
+        self.nested_frames.lock().ok().and_then(|m| m.get(&id).copied()).unwrap_or((0, id))
+    }
+
+    /// The engine-wide id of the frame `parent`'s document knows as `local`.
+    fn child_frame(&self, parent: u32, local: u32) -> Option<u32> {
+        if parent == 0 {
+            return Some(local);
+        }
+        let m = self.nested_frames.lock().ok()?;
+        m.iter().find(|(_, home)| **home == (parent, local)).map(|(id, _)| *id)
+    }
+
+    /// The context of a frame's document; 0 is the page.
+    fn frame_index(&self, id: u32) -> Option<usize> {
+        if id == 0 {
+            return Some(self.idx());
+        }
+        self.frames.lock().ok().and_then(|f| f.get(&id).map(|s| s.index))
+    }
+
+    /// An op a frame queued, with the engine-wide id of the frame it is about: the
+    /// sender for what goes up or sideways, one of its own `<iframe>`s otherwise.
+    fn frame_op_of(&self, sender: u32, op: &Value) -> Option<Value> {
+        let mut op = op.clone();
+        let from_sender = ["toParent", "toTop"].iter().any(|k| op[*k].as_bool() == Some(true)) || op["toFrame"].is_u64();
+        let id = match op["op"].as_str() {
+            Some("portpost") => return Some(op),
+            Some("post") if from_sender => sender,
+            Some("open") => {
+                let id = self.next_nested_frame.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let local = op["id"].as_u64()? as u32;
+                self.nested_frames.lock().ok()?.insert(id, (sender, local));
+                id
+            }
+            _ => self.child_frame(sender, op["id"].as_u64()? as u32)?,
+        };
+        op["id"] = json_num(id);
+        Some(op)
+    }
+
+    /// End a frame and every frame inside it.
+    async fn close_frame(&self, id: u32) {
+        let mut ids = vec![id];
+        if let Ok(mut m) = self.nested_frames.lock() {
+            let mut i = 0;
+            while i < ids.len() {
+                let at = ids[i];
+                ids.extend(m.iter().filter(|(_, home)| home.0 == at).map(|(id, _)| *id));
+                i += 1;
+            }
+            m.retain(|id, _| !ids.contains(id));
+        }
+        // Removed before its document arrived: it is never built.
+        if let Ok(mut v) = self.pending_frames.lock() {
+            v.retain(|p| {
+                if ids.contains(&p.id) {
+                    p.handle.abort();
+                }
+                !ids.contains(&p.id)
+            });
+        }
+        for id in ids.into_iter().rev() {
+            let Some(f) = self.frames.lock().ok().and_then(|mut f| f.remove(&id)) else { continue };
+            // A removed frame is a document that ended: its workers
+            // end with it, exactly as they do when the page navigates.
+            self.terminate_workers_of(Some(f.index)).await;
+            let (w, raw) = self.route(f.index);
+            let _ = self.engine.pool.dispatch(w, move |iso| iso.dispose_context(raw)).await;
+        }
+    }
+
     pub fn frame_list(&self) -> Vec<FrameInfo> {
         self.frames
             .lock()
@@ -3113,6 +3201,7 @@ impl BrowserContext {
                         id: *id,
                         url: s.url.clone(),
                         origin: s.origin.clone(),
+                        parent: Some(self.frame_home(*id).0).filter(|p| *p != 0),
                     })
                     .collect();
                 out.sort_by_key(|f| f.id);
@@ -3172,8 +3261,9 @@ impl BrowserContext {
             else {
                 break;
             };
+            let Some(id) = self.child_frame(frame.unwrap_or(0), id as u32) else { break };
             path.push(frame);
-            frame = Some(id as u32);
+            frame = Some(id);
             fx = nx;
             fy = ny;
         }
@@ -3394,6 +3484,16 @@ impl BrowserContext {
         }
     }
 
+    /// An interstitial served although the request carried the lock in the jar: that
+    /// lock (a stale import, or the last gate's) clears nothing here.
+    async fn gate_ignores_lock(&self) -> bool {
+        let seen = self.lock_at_doc.lock().ok().and_then(|l| l.clone()).flatten();
+        seen.is_some()
+            && !self.is_loading()
+            && seen == self.clearance_value_for(&self.document_url())
+            && matches!(self.evaluate("document.title").await, Ok(Value::String(s)) if s.contains("Just a moment"))
+    }
+
     /// Wait for a challenge on the page to finish, pressing whatever it puts up
     /// (a checkbox, a switch) the way a person would, for at most `budget`.
     /// Deliberately knows nothing about any particular challenge. A cleared
@@ -3422,7 +3522,7 @@ impl BrowserContext {
         let mut puzzle_checked = t;
         let status = loop {
             let worked = self.run_event_loop().await.unwrap_or(0);
-            let cleared = self.clearance_value_for(&self.document_url()).is_some();
+            let cleared = self.clearance_value_for(&self.document_url()).is_some() && !self.gate_ignores_lock().await;
             // A standalone widget (not an interstitial) sets no cookie: its
             // success is the token in `cf-turnstile-response`.
             let token = self
@@ -3456,8 +3556,15 @@ impl BrowserContext {
                 let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
                 while std::time::Instant::now() < until
                     && is_interstitial(&self.evaluate("document.title").await.unwrap_or_default())
+                    && !self.gate_ignores_lock().await
                 {
                     let _ = self.run_event_loop().await;
+                }
+                // It led to another gate, with controls of its own.
+                if self.gate_ignores_lock().await && std::time::Instant::now() < deadline {
+                    tracing::info!(target: "nokk", elapsed_ms = t.elapsed().as_millis(), "cleared, and challenged again");
+                    seen_controls.clear();
+                    continue;
                 }
                 if is_interstitial(&self.evaluate("document.title").await.unwrap_or_default()) {
                     tracing::warn!(target: "nokk", "cleared, but the interstitial did not move on");
@@ -4371,6 +4478,11 @@ impl BrowserContext {
     /// its own scripts — after which `contentWindow` answers, which is precisely
     /// what a widget polls for before it will do anything.
     /// Frames whose documents are still loading (see [`PendingFrame`]).
+    fn page_frames_pending(&self) -> bool {
+        self.pending_frames.lock().map(|v| v.iter().any(|p| p.id < NESTED_FRAME_BASE)).unwrap_or(false)
+    }
+
+    /// The same, frames inside frames included.
     fn frames_pending(&self) -> bool {
         self.pending_frames.lock().map(|v| !v.is_empty()).unwrap_or(false)
     }
@@ -4395,7 +4507,13 @@ impl BrowserContext {
                 if v.is_empty() {
                     return built;
                 }
-                if v[0].handle.is_finished() || deadline.is_none() { Some(v.remove(0)) } else { None }
+                // One inside another frame is never waited for: that would stop the
+                // frame around it, which a browser keeps running.
+                match v.iter().position(|p| p.handle.is_finished() || (deadline.is_none() && p.id < NESTED_FRAME_BASE)) {
+                    Some(i) => Some(v.remove(i)),
+                    None if deadline.is_none() => return built,
+                    None => None,
+                }
             };
             let Some(p) = next else {
                 let Some(d) = deadline else { return built };
@@ -4414,7 +4532,8 @@ impl BrowserContext {
             if p.doc != self.doc_gen.load(std::sync::atomic::Ordering::Acquire) {
                 continue;
             }
-            let fetched = self.finish_text(self.idx(), &p.url, "iframe", p.nav_started, sent);
+            let Some(at) = self.frame_index(self.frame_home(p.id).0) else { continue };
+            let fetched = self.finish_text(at, &p.url, "iframe", p.nav_started, sent);
             self.frame_open_finish(&p.base, &p.op, p.id, &p.url, p.nav_started, fetched).await;
             built += 1;
         }
@@ -4433,10 +4552,14 @@ impl BrowserContext {
         fetched: Result<(String, String), EngineError>,
     ) {
         let url = url.to_string();
+            let (parent, local) = self.frame_home(id);
+            // Gone while this one loaded.
+            let Some(parent_at) = self.frame_index(parent) else { return };
+            let (parent_place, parent_raw) = self.route(parent_at);
             // The thread reserved when the frame started; held until its context counts.
             let reserved = self.frame_places.lock().ok().and_then(|mut m| m.remove(&id));
             let Ok((_, html)) = fetched else {
-                let _ = self.evaluate(&format!("__pt_frameFailed({id})")).await;
+                let _ = self.eval_in(parent_at, &format!("__pt_frameFailed({local})")).await;
                 return;
             };
             let boot = self.bootstrap.clone();
@@ -4448,7 +4571,7 @@ impl BrowserContext {
             let place = if cross && std::env::var_os("NOKK_FRAMES_SHARED").is_none() {
                 reserved.as_ref().map_or_else(|| self.frame_worker(), |r| r.0)
             } else {
-                self.worker
+                parent_place
             };
             let storage = self.storage;
             let Ok(Ok(raw_index)) = self
@@ -4493,14 +4616,13 @@ impl BrowserContext {
             // frame id (so its `postMessage` can be routed back) and that it
             // is not the top-level window.
             let _ = self
-                .eval_in(index, &format!("__pt_markAsFrame({id}, {});", js_str(op["name"].as_str().unwrap_or(""))))
+                .eval_in(index, &format!("__pt_markAsFrame({id}, {}, {});", js_str(op["name"].as_str().unwrap_or("")), parent != 0))
                 .await;
             // A same-origin frame on the page's thread is one with it, as in a
             // browser: `parent` is the page's window, `frameElement` its
             // <iframe>, and the page reaches the frame's window and document.
-            if !cross && place == self.worker {
-                let page = self.idx();
-                let linked = self.engine.pool.dispatch(place, move |iso| iso.link_frame(page, raw_index, id)).await;
+            if !cross && place == parent_place {
+                let linked = self.engine.pool.dispatch(place, move |iso| iso.link_frame(parent_raw, raw_index, local)).await;
                 if let Ok(Err(e)) = linked {
                     tracing::debug!(target: "nokk::frame", frame = id, error = %e, "same-origin link");
                 }
@@ -4513,7 +4635,7 @@ impl BrowserContext {
             let policy = op["policy"]
                 .as_str()
                 .and_then(nokk_net::referrer_policy_token)
-                .or_else(|| self.referrer_policy_of(self.idx()));
+                .or_else(|| self.referrer_policy_of(parent_at));
             let referrer = nokk_net::referrer_for(base, &url, policy.as_deref()).unwrap_or_default();
             let _ = self
                 .eval_in(
@@ -4534,7 +4656,7 @@ impl BrowserContext {
                     words.next() == Some("cross-origin-isolated") && words.next() != Some("'none'")
                 });
             if delegated && self.document_isolation(&url).0 {
-                let page = self.eval_in(self.idx(), "globalThis.__ptIsolated ? 'yes' : ''").await;
+                let page = self.eval_in(parent_at, "globalThis.__ptIsolated ? 'yes' : ''").await;
                 if page.is_ok_and(|v| v.as_str() == Some("yes")) {
                     let _ = self.eval_in(index, "typeof __pt_isolate === 'function' && __pt_isolate()").await;
                 }
@@ -4546,7 +4668,7 @@ impl BrowserContext {
                 op["h"].as_f64().unwrap_or(150.0),
             );
             // The element may get its size after insertion (styles parse later): ask the parent again now.
-            let raw = self.eval_in(self.idx(), &format!("__pt_frameBox({id})")).await;
+            let raw = self.eval_in(parent_at, &format!("__pt_frameBox({local})")).await;
             tracing::debug!(?raw, "frame box from parent");
             if let Ok(Value::String(box_)) = raw {
                 if let Ok(v) = serde_json::from_str::<Vec<f64>>(&box_) {
@@ -4594,7 +4716,7 @@ impl BrowserContext {
             // Only now does `contentWindow` exist, and only now does the
             // element's `load` fire — the order a page relies on.
             let _ = self
-                .evaluate(&format!("__pt_frameReady({id}, {});", js_str(&origin)))
+                .eval_in(parent_at, &format!("__pt_frameReady({local}, {});", js_str(&origin)))
                 .await;
     }
 
@@ -4656,9 +4778,11 @@ impl BrowserContext {
                     // frame is built on the turn it arrives: a press that made a frame waited
                     // for the whole document.
                     let bounded = self.round_deadline.lock().ok().and_then(|d| *d).is_some();
-                    if bounded && !post {
+                    let (parent, _) = self.frame_home(id);
+                    let Some(parent_at) = self.frame_index(parent) else { continue };
+                    if (bounded || parent != 0) && !post {
                         let mut req = self.get_request(&url, "iframe", Some(base));
-                        req.context = Some(self.idx());
+                        req.context = Some(parent_at);
                         let client = self.client.clone();
                         let handle = tokio::spawn(async move { client.send(req).await });
                         let doc = self.doc_gen.load(std::sync::atomic::Ordering::Acquire);
@@ -4683,29 +4807,8 @@ impl BrowserContext {
                     self.frame_open_finish(base, op, id, &url, nav_started, fetched).await;
                 }
                 "close" => {
-                    // Removed before its document arrived: it is never built.
-                    if let Ok(mut v) = self.pending_frames.lock() {
-                        v.retain(|p| {
-                            if p.id == id {
-                                p.handle.abort();
-                            }
-                            p.id != id
-                        });
-                    }
-                    let gone = self.frames.lock().ok().and_then(|mut f| f.remove(&id));
-                    if let Some(f) = gone {
-                        let idx = f.index;
-                        // A removed frame is a document that ended: its workers
-                        // end with it, exactly as they do when the page navigates.
-                        self.terminate_workers_of(Some(idx)).await;
-                        let (w, raw) = self.route(idx);
-                        let _ = self
-                            .engine
-                            .pool
-                            .dispatch(w, move |iso| iso.dispose_context(raw))
-                            .await;
-                        self.tell_frames_their_siblings().await;
-                    }
+                    self.close_frame(id).await;
+                    self.tell_frames_their_siblings().await;
                 }
                 // `parent.postMessage` from inside a frame, or
                 // `frame.contentWindow.postMessage` from the page: same plumbing,
@@ -4725,6 +4828,12 @@ impl BrowserContext {
                                         payload = %&data[..data.len().min(9000)], "frame message");
                     }
                     let to_parent = op["toParent"].as_bool().unwrap_or(false);
+                    // The page to a frame inside one of its frames, answering its `top.postMessage`.
+                    let deep = op["deep"].as_u64().map(|d| d as u32);
+                    let id = deep.unwrap_or(id);
+                    let to_top = op["toTop"].as_bool().unwrap_or(false);
+                    let (parent, local) = self.frame_home(id);
+                    let Some(parent_at) = self.frame_index(parent) else { continue };
                     let target = self.frames.lock().ok().and_then(|f| f.get(&id).cloned());
                     let Some(frame) = target else { continue };
                     // From one frame to a sibling (`parent.frames[name].postMessage`).
@@ -4736,8 +4845,10 @@ impl BrowserContext {
                     }
                     let (index, origin) = if let Some(to) = sibling {
                         (to, frame.origin.clone())
-                    } else if to_parent {
+                    } else if to_top {
                         (self.idx(), frame.origin.clone())
+                    } else if to_parent {
+                        (parent_at, frame.origin.clone())
                     } else {
                         (frame.index, origin_of(base))
                     };
@@ -4746,7 +4857,11 @@ impl BrowserContext {
                         .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
                         .unwrap_or_default();
                     if !ports.is_empty() {
-                        let sender = if to_parent || sibling.is_some() { frame.index } else { self.idx() };
+                        let sender = match deep {
+                            Some(_) => self.idx(),
+                            None if to_parent || to_top || sibling.is_some() => frame.index,
+                            None => parent_at,
+                        };
                         if let Ok(mut ends) = self.port_ends.lock() {
                             for p in &ports {
                                 // A port passed on again keeps its stayed end where it was.
@@ -4762,8 +4877,13 @@ impl BrowserContext {
                                 "__pt_deliverMessage({}, {}, {}, {});",
                                 data,
                                 js_str(&origin),
-                                if to_parent || sibling.is_some() {
+                                // Who it is from, as the receiver numbers it.
+                                if sibling.is_some() || to_top {
                                     id.to_string()
+                                } else if to_parent {
+                                    local.to_string()
+                                } else if deep.is_some() {
+                                    "-1".into()
                                 } else {
                                     "0".into()
                                 },
@@ -5366,7 +5486,11 @@ impl BrowserContext {
             // A frame learns its size more than once: styles arrive after insertion and the
             // element can change. A browser then resizes the frame window; do the same until it settles.
             let boxed = if full {
-                self.eval_in(self.idx(), &format!("__pt_frameBox({id})")).await
+                let (parent, local) = self.frame_home(id);
+                match self.frame_index(parent) {
+                    Some(at) => self.eval_in(at, &format!("__pt_frameBox({local})")).await,
+                    None => Ok(Value::Null),
+                }
             } else {
                 Ok(Value::Null)
             };
@@ -5449,14 +5573,7 @@ impl BrowserContext {
 
             // A frame's own `postMessage` calls come back tagged with its id.
             if let Some(ops) = queues["frames"].as_array() {
-                let tagged: Vec<Value> = ops
-                    .iter()
-                    .map(|o| {
-                        let mut o = o.clone();
-                        o["id"] = json_num(id);
-                        o
-                    })
-                    .collect();
+                let tagged: Vec<Value> = ops.iter().filter_map(|o| self.frame_op_of(id, o)).collect();
                 work += tagged.len();
                 self.apply_frame_ops(&base, &tagged).await;
             }
@@ -5468,21 +5585,36 @@ impl BrowserContext {
     /// `parent.frames[i]` inside one reach the others (a widget's checkbox frame
     /// can talk to its challenge frame this way).
     async fn tell_frames_their_siblings(&self) {
-        let list = self
-            .evaluate("typeof __pt_frameList === 'function' ? __pt_frameList() : '[]'")
-            .await
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_else(|| "[]".into());
-        let targets: Vec<usize> = self
+        let mut families: std::collections::BTreeMap<u32, Vec<usize>> = Default::default();
+        let all: Vec<(u32, usize)> = self
             .frames
             .lock()
-            .map(|f| f.values().map(|s| s.index).collect())
+            .map(|f| f.iter().map(|(id, s)| (*id, s.index)).collect())
             .unwrap_or_default();
-        for index in targets {
-            let _ = self
-                .eval_in(index, &format!("typeof __pt_setSiblings === 'function' && __pt_setSiblings({list});"))
-                .await;
+        for (id, index) in all {
+            families.entry(self.frame_home(id).0).or_default().push(index);
+        }
+        for (parent, children) in families {
+            let Some(at) = self.frame_index(parent) else { continue };
+            let list = self
+                .eval_in(at, "typeof __pt_frameList === 'function' ? __pt_frameList() : '[]'")
+                .await
+                .ok()
+                .and_then(|v| v.as_str().and_then(|s| serde_json::from_str::<Vec<Value>>(s).ok()))
+                .unwrap_or_default();
+            let list: Vec<Value> = list
+                .into_iter()
+                .filter_map(|mut f| {
+                    f["id"] = json_num(self.child_frame(parent, f["id"].as_u64()? as u32)?);
+                    Some(f)
+                })
+                .collect();
+            let list = Value::Array(list).to_string();
+            for index in children {
+                let _ = self
+                    .eval_in(index, &format!("typeof __pt_setSiblings === 'function' && __pt_setSiblings({list});"))
+                    .await;
+            }
         }
     }
 
@@ -5636,6 +5768,10 @@ impl BrowserContext {
     /// Start a frame or worker request without waiting: `settle_inflight` picks the reply
     /// up on a later pump. An instantly settled one (blocked URL) is returned now.
     fn start_fetch(&self, deliver: Deliver, context: usize, base: &str, r: &Value) -> Option<String> {
+        if matches!(deliver, Deliver::Worker(..)) && r["cancel"].as_bool() == Some(true) {
+            self.cancel_fetch(WORKER_RECORD_BASE + context, r["id"].as_i64().unwrap_or(0));
+            return None;
+        }
         match self.prepare_fetch(context, base, r) {
             Prepared::Settled(js) => Some(js),
             Prepared::Send(mut req, mut info) => {
@@ -5826,8 +5962,21 @@ impl BrowserContext {
         }
     }
 
+    /// The page gave a request up (`abort()`, a timeout): take it off the network.
+    fn cancel_fetch(&self, context: usize, id: i64) {
+        if let Ok(mut v) = self.inflight.lock() {
+            if let Some(i) = v.iter().position(|f| f.info.context == context && f.info.id == id) {
+                v.remove(i).handle.abort();
+            }
+        }
+    }
+
     fn prepare_fetch(&self, context: usize, base: &str, r: &Value) -> Prepared {
         let id = r["id"].as_i64().unwrap_or(0);
+        if r["cancel"].as_bool() == Some(true) {
+            self.cancel_fetch(context, id);
+            return Prepared::Settled(String::new());
+        }
         let raw_url = r["url"].as_str().unwrap_or("").to_string();
         let url = resolve_url(base, &raw_url).unwrap_or(raw_url);
         let method = r["method"].as_str().unwrap_or("GET").to_string();
@@ -13748,6 +13897,107 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
     }
 
     /// A form's POST navigation carries the page's `Origin`.
+    /// A local server: `page(path)` gives the HTML, `None` never answers.
+    async fn serve_pages(page: impl Fn(&str, u16) -> Option<String> + Send + Sync + 'static) -> u16 {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let page = std::sync::Arc::new(page);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let page = page.clone();
+                tokio::spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let Some(body) = page(req.split(' ').nth(1).unwrap_or("/"), port) else {
+                        tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                        return;
+                    };
+                    let resp = format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        port
+    }
+
+    async fn page_at(url: &str) -> (Engine, BrowserContext) {
+        let engine = Engine::new(EngineConfig {
+            pool: PoolConfig { workers: 2, max_live_contexts: 8, max_heap_mb: None },
+            use_real_network: true,
+            ..Default::default()
+        })
+        .expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        let _ = ctx.navigate(url).await;
+        (engine, ctx)
+    }
+
+    /// Pump until `js` is true; the page's log for the failure message.
+    async fn until_true(ctx: &BrowserContext, js: &str) -> bool {
+        let t = std::time::Instant::now();
+        while t.elapsed() < std::time::Duration::from_secs(8) {
+            let _ = ctx.run_event_loop().await;
+            if ctx.evaluate(js).await.is_ok_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true")) {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        false
+    }
+
+    /// A frame inside a frame is its parent's, not the page's: the parent goes on
+    /// running and hears it, `top` reaches the page and hears back.
+    #[tokio::test]
+    async fn a_frame_inside_a_frame_has_its_own_parent() {
+        let _serial = serial().await;
+        let port = serve_pages(|path, port| {
+            Some(match path {
+                "/" => format!("<script>window.L=[];addEventListener('message',e=>{{L.push(e.data);if(e.data==='to top')e.source.postMessage('down','*')}})</script><iframe src='http://localhost:{port}/mid'></iframe>"),
+                "/mid" => "<body><script>const say=m=>parent.postMessage(m,'*');setInterval(()=>say('tick'),50);const f=document.createElement('iframe');f.onload=()=>say('loaded');addEventListener('message',e=>{say('mid got '+e.data+' '+(e.source===f.contentWindow));if(e.data==='bye')f.remove()});f.src='/leaf';document.body.appendChild(f)</script>".to_string(),
+                "/leaf" => "<script>parent.postMessage('hi','*');top.postMessage('to top','*');addEventListener('message',e=>{parent.postMessage('leaf got '+e.data+' '+(e.source===top)+(parent===top),'*');parent.postMessage('bye','*')})</script>".to_string(),
+                _ => String::new(),
+            })
+        })
+        .await;
+        let (_engine, ctx) = page_at(&format!("http://127.0.0.1:{port}/")).await;
+        let ok = until_true(&ctx, "L.includes('loaded') && L.includes('mid got hi true') && L.includes('mid got leaf got down truefalse true') && !L.includes('hi')").await;
+        assert!(ok, "{:?}", ctx.evaluate("L.filter(x => x !== 'tick').join()").await);
+        assert!(until_true(&ctx, "L.lastIndexOf('tick') > L.findIndex(x => x.startsWith('mid got bye'))").await);
+        let frames = ctx.frame_list();
+        assert_eq!(frames.len(), 1, "the removed one is gone, its parent is not: {frames:?}");
+        assert!(frames[0].url.ends_with("/mid") && frames[0].parent.is_none());
+    }
+
+    /// A request that is never answered ends when the page says so.
+    #[tokio::test]
+    async fn requests_time_out_and_abort() {
+        let _serial = serial().await;
+        let port = serve_pages(|path, _| (path != "/hang").then(|| "<title>t</title>".to_string())).await;
+        let (_engine, ctx) = page_at(&format!("http://127.0.0.1:{port}/")).await;
+        ctx.evaluate(
+            "window.L = [];
+             const watch = (x, n) => { for (const e of ['readystatechange', 'timeout', 'abort', 'error', 'load', 'loadend']) x.addEventListener(e, () => L.push(n + e + x.readyState)); };
+             const a = new XMLHttpRequest(); a.open('POST', '/hang'); watch(a, 'a '); a.timeout = 200; a.send('x');
+             const b = new XMLHttpRequest(); b.open('GET', '/hang'); watch(b, 'b '); b.send(); b.abort(); L.push('b ' + b.readyState);
+             const c = new AbortController(); fetch('/hang', { signal: c.signal }).catch(e => L.push('c ' + e.name)); setTimeout(() => c.abort(), 50);
+             fetch('/hang', { signal: AbortSignal.timeout(100) }).catch(e => L.push('d ' + e.name));
+             fetch('/hang', { signal: AbortSignal.abort('why') }).catch(e => L.push('e ' + e));
+             const f = new XMLHttpRequest(); f.open('GET', '/ok'); watch(f, 'f '); f.timeout = 5000; f.send(); 0",
+        )
+        .await
+        .unwrap();
+        assert!(until_true(&ctx, "L.includes('a loadend4') && L.includes('f loadend4') && L.includes('d TimeoutError')").await, "{:?}", ctx.evaluate("L.join()").await);
+        let of = async |n: &str| ctx.evaluate(&format!("L.filter(x => x.startsWith('{n} ')).join()")).await.unwrap().as_str().unwrap().to_string();
+        assert_eq!(of("a").await, "a readystatechange4,a timeout4,a loadend4");
+        assert_eq!(of("b").await, "b readystatechange4,b abort4,b loadend4,b 0");
+        assert_eq!(of("c").await, "c AbortError");
+        assert_eq!(of("e").await, "e why");
+        assert_eq!(of("f").await, "f readystatechange2,f readystatechange3,f readystatechange4,f load4,f loadend4");
+        assert!(ctx.inflight.lock().unwrap().is_empty(), "given up on the wire too");
+    }
+
     #[tokio::test]
     async fn a_form_post_navigation_names_its_origin() {
         let _serial = serial().await;

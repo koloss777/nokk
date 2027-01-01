@@ -623,18 +623,19 @@ impl Conn {
                     continue;
                 }
                 let fid = child_frame_id(&t.target_id, f.id);
+                let parent = f.parent.map_or_else(|| t.target_id.clone(), |p| child_frame_id(&t.target_id, p));
                 for m in [
                     event(
                         "Page.frameAttached",
                         &session,
-                        json!({ "frameId": fid, "parentFrameId": t.target_id,
+                        json!({ "frameId": fid, "parentFrameId": parent,
                                 "stack": { "callFrames": [] } }),
                     ),
                     event(
                         "Page.frameNavigated",
                         &session,
                         json!({ "type": "Navigation", "frame": {
-                            "id": fid, "parentId": t.target_id,
+                            "id": fid, "parentId": parent,
                             "loaderId": format!("LF{}", f.id), "url": f.url,
                             "domainAndRegistry": "", "securityOrigin": f.origin,
                             "mimeType": "text/html",
@@ -1480,22 +1481,7 @@ impl Conn {
             }
             "Page.getFrameTree" => {
                 let t = &self.targets[idx];
-                let children: Vec<Value> = t
-                    .ctx
-                    .frame_list()
-                    .into_iter()
-                    .map(|f| {
-                        json!({ "frame": {
-                            "id": child_frame_id(&t.target_id, f.id),
-                            "parentId": t.target_id,
-                            "loaderId": format!("LF{}", f.id),
-                            "url": f.url,
-                            "domainAndRegistry": "",
-                            "securityOrigin": f.origin,
-                            "mimeType": "text/html",
-                        }})
-                    })
-                    .collect();
+                let children = frame_tree_under(&t.target_id, &t.ctx.frame_list(), None);
                 vec![ok(
                     id,
                     session,
@@ -2725,13 +2711,45 @@ async fn run_in(ctx: &BrowserContext, frame: Option<u32>, js: &str) -> Result<Va
 /// Where a frame's `<iframe>` sits in the page: its content's coordinates plus
 /// this are the page's, which is what Chrome reports for a node in a frame.
 async fn frame_offset(ctx: &BrowserContext, frame: u32) -> (f64, f64) {
-    let r = ctx.evaluate(&format!("__pt_frameRectById({frame})")).await.ok();
-    let v: Value = r
-        .as_ref()
-        .and_then(|v| v.as_str())
-        .and_then(|s| serde_json::from_str(s).ok())
-        .unwrap_or(Value::Null);
-    (v["x"].as_f64().unwrap_or(0.0), v["y"].as_f64().unwrap_or(0.0))
+    let (mut dx, mut dy, mut at) = (0.0, 0.0, frame);
+    while at != 0 {
+        let (parent, local) = ctx.frame_home(at);
+        let js = format!("__pt_frameRectById({local})");
+        let r = run_in(ctx, Some(parent).filter(|p| *p != 0), &js).await.ok();
+        let v: Value = r
+            .as_ref()
+            .and_then(|v| v.as_str())
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or(Value::Null);
+        dx += v["x"].as_f64().unwrap_or(0.0);
+        dy += v["y"].as_f64().unwrap_or(0.0);
+        at = parent;
+    }
+    (dx, dy)
+}
+
+/// The `childFrames` of `Page.getFrameTree` for the frames sitting in `parent`.
+fn frame_tree_under(target: &str, frames: &[nokk::FrameInfo], parent: Option<u32>) -> Vec<Value> {
+    frames
+        .iter()
+        .filter(|f| f.parent == parent)
+        .map(|f| {
+            let mut node = json!({ "frame": {
+                "id": child_frame_id(target, f.id),
+                "parentId": parent.map_or_else(|| target.to_string(), |p| child_frame_id(target, p)),
+                "loaderId": format!("LF{}", f.id),
+                "url": f.url,
+                "domainAndRegistry": "",
+                "securityOrigin": f.origin,
+                "mimeType": "text/html",
+            }});
+            let inner = frame_tree_under(target, frames, Some(f.id));
+            if !inner.is_empty() {
+                node["childFrames"] = Value::Array(inner);
+            }
+            node
+        })
+        .collect()
 }
 
 /// Shift every point of quads (flat `[x1, y1, x2, y2, …]` arrays) by `(dx, dy)`.

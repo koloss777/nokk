@@ -11830,13 +11830,39 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     try { st.el.__ptReleaseLoad(); } catch (e) {}
   };
 
+  // A frame inside one of the page's frames, known here only by the message it
+  // sent to `top`.
+  const __deepWins = new Map();
+  const __deepWindow = (id) => {
+    if (globalThis.top !== globalThis) return null;
+    let w = __deepWins.get(id);
+    if (!w) {
+      const base = {
+        postMessage: (data, targetOrigin, transfer) => {
+          __pushFrameOp({ op: 'post', deep: id, data: __pt_cloneEncode(data), ports: __transferPorts(__transferOf(targetOrigin, transfer)) });
+        },
+        get closed() { return false; },
+        get length() { return 0; },
+        get parent() { return null; },
+        get top() { return globalThis; },
+        get frames() { return w; },
+        get self() { return w; },
+        get window() { return w; },
+      };
+      w = __ptCrossWindow(base, { restricted: () => true });
+      __deepWins.set(id, w);
+    }
+    return w;
+  };
+
   // A `message` event arriving from the other side of a frame boundary.
   globalThis.__pt_deliverMessage = (raw, origin, fromFrameId, portIds) => {
     // The value arrives as a parsed literal; revive the same types from it.
     let data = raw;
     try { data = globalThis.__pt_cloneRevive ? __pt_cloneRevive(raw) : raw; } catch (e) {}
     const source = fromFrameId
-      ? ((__frames.get(fromFrameId) || {}).win || (globalThis.__pt_siblingWindow ? __pt_siblingWindow(fromFrameId) : null) || null)
+      ? (fromFrameId === -1 ? globalThis.top
+        : (__frames.get(fromFrameId) || {}).win || (globalThis.__pt_siblingWindow ? __pt_siblingWindow(fromFrameId) : null) || __deepWindow(fromFrameId))
       : (globalThis.parent === globalThis ? null : globalThis.parent);
     const ev = __ptTrust(new MessageEvent('message', { data, origin: String(origin || ''), source, ports: Object.freeze(__receivePorts(portIds)) }));
     try { globalThis.dispatchEvent && globalThis.dispatchEvent(ev); } catch (e) {}
@@ -11851,13 +11877,16 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
   globalThis.__pt_linkParent = (win, el) => {
     try {
       __pt_winPut('parent', win);
-      __pt_winPut('top', win.top || win);
+      // The parent's `top` when it is a window joined like this one; a stand-in
+      // would post under the parent's name.
+      const top = win.parent === win ? win : win.__pt_realTop;
+      if (top) { Object.defineProperty(globalThis, '__pt_realTop', { value: top, configurable: true }); __pt_winPut('top', top); }
       Object.defineProperty(globalThis, '__ptFrameEl', { value: el, configurable: true });
       __pt_winPut('frameElement', el);
     } catch (e) { return false; }
     return true;
   };
-  globalThis.__pt_markAsFrame = (id, name) => {
+  globalThis.__pt_markAsFrame = (id, name, nested) => {
     globalThis.__pt_frameId = id;
     // `window.name` is the element's `name`: a frame can derive a sibling's name
     // from its own and look it up in `parent.frames`.
@@ -11900,17 +11929,32 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       get closed() { return false; },
       get length() { return siblings.length; },
       get frames() { return up; },
-      get parent() { return up; },
-      get top() { return up; },
+      get parent() { return topWin; },
+      get top() { return topWin; },
       get self() { return up; },
       get window() { return up; },
     };
     // A parent of another origin: what a browser lets through, and a
     // SecurityError for the rest. (A same-origin parent is joined for real.)
     const up = __ptCrossWindow(base, { restricted: () => true, child: frameAt, length: () => siblings.length });
+    // Inside another frame the page is further up, a window of its own.
+    const topBase = {
+      postMessage: (data, targetOrigin, transfer) => {
+        __pushFrameOp({ op: 'post', data: __pt_cloneEncode(data), toTop: true,
+          ports: __transferPorts(__transferOf(targetOrigin, transfer)) });
+      },
+      get closed() { return false; },
+      get length() { return 1; },
+      get frames() { return topWin; },
+      get parent() { return topWin; },
+      get top() { return topWin; },
+      get self() { return topWin; },
+      get window() { return topWin; },
+    };
+    const topWin = nested ? __ptCrossWindow(topBase, { restricted: () => true }) : up;
     try {
       __pt_winPut('parent', up);
-      __pt_winPut('top', up);
+      __pt_winPut('top', topWin);
     } catch (e) {}
     // A cross-origin frame cannot see its `<iframe>`: `frameElement` is null,
     // and so is `opener`.
