@@ -1185,6 +1185,7 @@ impl FingerprintClient {
             tracing::trace!(url = %req.url, method = %req.method, page_headers = %sent.join(" | "), "request");
         }
         let started = std::time::Instant::now();
+        tracing::debug!(target: "nokk_net::wire", url = %req.url, method = %req.method, "sent");
         // Per-request redirect policy only to time the last redirect response.
         // Same limit: at most ten.
         let hop_at: Arc<std::sync::Mutex<Option<std::time::Instant>>> = Arc::default();
@@ -1235,6 +1236,7 @@ impl FingerprintClient {
         })?;
         let headers_ms = started.elapsed().as_secs_f64() * 1000.0;
         let status = resp.status().as_u16();
+        tracing::debug!(target: "nokk_net::wire", url = %req.url, status, ms = headers_ms as u64, "headers");
         // Final URL after redirects — captured before `bytes()` consumes `resp`.
         let url = resp.uri().to_string();
         let mut headers = BTreeMap::new();
@@ -1272,6 +1274,7 @@ impl FingerprintClient {
         };
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
         let encoded_len = raw.len();
+        tracing::debug!(target: "nokk_net::wire", url = %req.url, ms = elapsed_ms as u64, bytes = encoded_len, "body");
         // Our own decompression keeps the on-wire size known. The compression
         // headers are then dropped; Chrome hides them from the page too.
         let encoding = headers
