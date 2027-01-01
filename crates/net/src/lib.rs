@@ -1267,10 +1267,19 @@ impl FingerprintClient {
         let raw = if status == 204 || status == 304 {
             Vec::new()
         } else {
-            resp.bytes()
-                .await
-                .map_err(|e| NetError::Connect(e.to_string()))?
-                .to_vec()
+            // The declared length is the whole response: a server that resets the
+            // stream right after it (one that never read our body) failed nothing.
+            let declared = headers.get("content-length").and_then(|v| v.trim().parse::<usize>().ok());
+            let mut raw = Vec::new();
+            let mut chunks = std::pin::pin!(resp.bytes_stream());
+            while declared.is_none_or(|n| raw.len() < n) {
+                match futures_util::StreamExt::next(&mut chunks).await {
+                    Some(Ok(c)) => raw.extend_from_slice(&c),
+                    Some(Err(e)) => return Err(NetError::Connect(e.to_string())),
+                    None => break,
+                }
+            }
+            raw
         };
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
         let encoded_len = raw.len();

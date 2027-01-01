@@ -19714,7 +19714,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
   // What the page shows in front of the site, for the driver; walks the tree
   // internally so no page API call shows up in the challenge's report.
   globalThis.__pt_gateInfo = () => {
-    const out = { title: '', url: '', inter: false, widget: false, recaptcha: false, token: false, datadome: false, orchestrator: false, awswaf: false };
+    const out = { title: '', url: '', inter: false, widget: false, recaptcha: false, token: false, datadome: false, orchestrator: false, awswaf: false, ddosguard: false };
     try {
       out.title = String((globalThis.document && document.title) || '');
       out.url = String((globalThis.location && location.href) || '');
@@ -19730,6 +19730,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
           const src = __ptGetL(n, 'src') || '';
           if (/\/cdn-cgi\/challenge-platform\//.test(src)) out.orchestrator = true;
           if (/captcha-delivery\.com|datadome/.test(src)) out.datadome = true;
+          if (/\/\.well-known\/ddos-guard\/js-challenge\//.test(src)) out.ddosguard = true;
         }
         if ((t === 'input' || t === 'textarea') && /^(cf-turnstile-response|g-recaptcha-response)$/.test(__ptGetL(n, 'name') || '') && n.value) out.token = true;
       });

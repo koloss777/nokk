@@ -1422,6 +1422,7 @@ dependencies = [
  "brotli",
  "cookie_store",
  "flate2",
+ "futures-util",
  "psl",
  "serde",
  "serde_json",
@@ -2171,6 +2172,9 @@ name = "sync_wrapper"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0bf256ce5efdfa370213c1dabab5935a12e49f2c58d15e9eac2870d3b4f27263"
+dependencies = [
+ "futures-core",
+]
 
 [[package]]
 name = "synstructure"
@@ -2967,9 +2971,11 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "socket2",
+ "sync_wrapper",
  "tokio",
  "tokio-btls",
  "tokio-tungstenite 0.29.0",
+ "tokio-util",
  "tower",
  "tower-http",
  "url",

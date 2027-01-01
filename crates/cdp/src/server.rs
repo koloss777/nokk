@@ -1586,7 +1586,7 @@ impl Conn {
                     let m = ok(id, &session, json!({
                         "kind": st.kind.as_str(), "title": st.title, "url": st.url,
                         "cleared": st.cleared, "token": st.token,
-                        "solvable": matches!(st.kind, nokk::ChallengeKind::CloudflareInterstitial | nokk::ChallengeKind::TurnstileWidget | nokk::ChallengeKind::AwsWaf),
+                        "solvable": matches!(st.kind, nokk::ChallengeKind::CloudflareInterstitial | nokk::ChallengeKind::TurnstileWidget | nokk::ChallengeKind::AwsWaf | nokk::ChallengeKind::DdosGuard),
                     }));
                     let _ = tx.send(Message::Text(m.to_string()));
                 });

@@ -1466,6 +1466,9 @@ pub enum ChallengeKind {
     /// AWS WAF's challenge page: the page's own script earns the token and
     /// reloads; the solver waits for it.
     AwsWaf,
+    /// DDoS-Guard's check page: its script answers the server and reloads; the
+    /// solver waits for it.
+    DdosGuard,
     /// A checkbox widget, no token yet (Google's /sorry/ page). An image puzzle
     /// behind it is not something this engine solves.
     RecaptchaWidget,
@@ -1479,6 +1482,7 @@ impl ChallengeKind {
             ChallengeKind::TurnstileWidget => "turnstile-widget",
             ChallengeKind::DataDome => "datadome",
             ChallengeKind::AwsWaf => "aws-waf",
+            ChallengeKind::DdosGuard => "ddos-guard",
             ChallengeKind::RecaptchaWidget => "recaptcha-widget",
         }
     }
@@ -3468,6 +3472,8 @@ impl BrowserContext {
             ChallengeKind::DataDome
         } else if g("awswaf") {
             ChallengeKind::AwsWaf
+        } else if g("ddosguard") {
+            ChallengeKind::DdosGuard
         } else if g("widget") && !g("token") {
             ChallengeKind::TurnstileWidget
         } else if g("recaptcha") && !g("token") {
@@ -16190,6 +16196,13 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
         .await
         .unwrap();
         assert_eq!(ctx.challenge_state().await.kind.as_str(), "aws-waf");
+        ctx.load_html(
+            "https://example.com/",
+            "<title>DDoS-Guard</title><script type=x src='/.well-known/ddos-guard/js-challenge/index.js'></script>",
+        )
+        .await
+        .unwrap();
+        assert_eq!(ctx.challenge_state().await.kind.as_str(), "ddos-guard");
         ctx.load_html("https://www.example.com/", "<html><head><script>window.gokuProps = {};</script></head><body>shop</body></html>")
             .await
             .unwrap();

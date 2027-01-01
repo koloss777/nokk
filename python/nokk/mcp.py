@@ -143,7 +143,7 @@ async def solve_challenge(
 async def challenge_state() -> Dict[str, Any]:
     """Report whether the current page is behind a bot check. `kind` is `"none"`
     when the page itself is shown, else the kind of check (`"cloudflare-interstitial"`,
-    `"turnstile-widget"`, `"aws-waf"` and others); `solvable` says whether
+    `"turnstile-widget"`, `"aws-waf"`, `"ddos-guard"` and others); `solvable` says whether
     `solve_challenge` can clear it."""
     page = await _get_page()
     return await page.challenge_state()

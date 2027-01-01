@@ -41,7 +41,7 @@ url = "2"
 # The decompression features must match what the emulation advertises in
 # `accept-encoding`: asking for gzip/br/zstd and then not decoding them hands the
 # page a body of binary noise, which is exactly as broken as it sounds.
-wreq = { version = "6.0.0-rc.29", features = ["cookies", "ws", "gzip", "deflate", "brotli", "zstd"] }
+wreq = { version = "6.0.0-rc.29", features = ["cookies", "ws", "gzip", "deflate", "brotli", "zstd", "stream"] }
 # `emulation-compression` is not cosmetic: without it the emulation omits
 # `accept-encoding` entirely, and a browser that advertises no encodings is a
 # thing that does not exist.
