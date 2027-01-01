@@ -908,6 +908,7 @@ impl Engine {
             started: std::time::Instant::now(),
             timings_sent: std::sync::Mutex::new(HashMap::new()),
             nav_sent: std::sync::Mutex::new(std::collections::HashSet::new()),
+            doc_request: std::sync::Mutex::new(None),
             sockets: tokio::sync::Mutex::new(PageSockets::new()),
             network_tx: std::sync::Mutex::new(None),
             frames: std::sync::Mutex::new(HashMap::new()),
@@ -1177,6 +1178,8 @@ pub struct BrowserContext {
     /// Frames already given their navigation entry. A frame may have no entries of its
     /// own, so this needs a separate mark.
     nav_sent: std::sync::Mutex<std::collections::HashSet<usize>>,
+    /// The address the incoming document was requested under.
+    doc_request: std::sync::Mutex<Option<String>>,
     /// Name of the persistent session this context belongs to, if any. On drop
     /// its cookie jar is flushed to the session store.
     session: Option<String>,
@@ -1670,6 +1673,9 @@ impl BrowserContext {
                     return Ok(());
                 }
             }
+            if let Ok(mut d) = self.doc_request.lock() {
+                *d = Some(current.clone());
+            }
             self.load_html(&final_url, &html).await?;
             match self.meta_refresh_target(&final_url).await {
                 Some(next) if next != final_url && next != current => current = next,
@@ -1785,7 +1791,9 @@ impl BrowserContext {
         // built-ins) is visible to the next. Only the first document reuses
         // the context the page was created with, which nothing has run in yet.
         if self.doc_seq.load(std::sync::atomic::Ordering::Acquire) > 0 {
+            let old = self.idx();
             self.fresh_realm().await?;
+            self.hand_over_document(old);
         }
         if let Ok(mut b) = self.base_url.lock() {
             *b = base_url.to_string();
@@ -1880,6 +1888,20 @@ impl BrowserContext {
         }
         tracing::debug!(old, fresh, "new document, new realm");
         Ok(())
+    }
+
+    /// The document was requested while the last one was still in place. Its record
+    /// belongs to the new realm, which reports it as its navigation entry.
+    fn hand_over_document(&self, old: usize) {
+        // Under the address asked for, which a redirect makes another than the document's.
+        let Some(url) = self.doc_request.lock().ok().and_then(|mut d| d.take()) else { return };
+        let fresh = self.idx();
+        if let Ok(mut log) = self.requests.lock() {
+            let doc = |r: &&mut NetworkRecord| r.context == old && r.resource_type == "document" && r.url == url;
+            if let Some(r) = log.iter_mut().rev().find(doc) {
+                r.context = fresh;
+            }
+        }
     }
 
     /// Hand the incoming document what its origin and its tab kept.
@@ -13766,6 +13788,14 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
         // The address at the moment of the submit, not after it.
         assert!(post.contains(&format!("\r\nreferer: http://127.0.0.1:{port}/a?tk=1\r\n")), "{post}");
         assert!(post.contains("\r\ncache-control: max-age=0\r\n") && post.contains("sec-fetch-site: same-origin"), "{post}");
+        // The document a page navigated to has its own navigation entry, and only that.
+        let entries = "document.title + ' ' + performance.getEntriesByType('navigation').map(e => e.name + ' ' + e.startTime + ' ' + e.responseStatus) + '|' + performance.getEntriesByType('resource').filter(e => !e.name.endsWith('/favicon.ico')).length";
+        let mut got = String::new();
+        while t.elapsed() < std::time::Duration::from_secs(12) && !got.starts_with("sent") {
+            let _ = ctx.run_event_loop().await;
+            got = ctx.evaluate(entries).await.ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default();
+        }
+        assert_eq!(got, format!("sent http://127.0.0.1:{port}/a 0 200|0"));
     }
 
     /// `normalize()` joins texts left to right and carries live ranges along,
