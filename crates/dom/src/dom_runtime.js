@@ -2963,6 +2963,7 @@
         w.__pt_winPut(k, v);
       }
       try { Object.defineProperty(w, '__ptFrameEl', { value: this, configurable: true }); } catch (e) {}
+      try { Object.defineProperty(w, '__ptIsRealm', { value: true, configurable: true }); } catch (e) {}
       if (globalThis.__ptIsolated && typeof w.__pt_isolate === 'function') w.__pt_isolate();
       // The sandbox inherits the frame's cross-site status: permissions and
       // Notification answer as in the frame.
@@ -3047,6 +3048,7 @@
     // re-inserted element from running again.
     __ptRunScript() {
       if (this.__ptRan || this.__ptLocal !== 'script') return;
+      if (this.__ptDoc && this.__ptDoc.__ptScratch) return;
       const type = __s_trim(__s_toLowerCase(String(__ptGetL(this, 'type') || '')));
       // Anything that is not classic JS — a JSON island, a template, an importmap
       // — is data the page reads itself, not code to run.
@@ -3074,6 +3076,7 @@
       // A module has its own parsing, `import` and scope; the engine runs it,
       // both external and inline.
       const isModule = type === 'module';
+      if (globalThis.__ptIsRealm && !isModule && __realmScript(this, src)) return;
       if (src) {
         const id = __nextScriptId++;
         this.__ptHoldLoad();
@@ -3132,7 +3135,11 @@
           // sandbox, waits for load, grabs the window and removes the frame in
           // one turn. A srcdoc frame is parsed and loads on the next turn.
           if (__ptGetL(this, 'srcdoc') === null) { try { this.__ptFireLoad(true); } catch (e) {} }
-          else __pt_soon(() => { try { this.__ptFireLoad(true); } catch (e) {} });
+          else {
+            const fire = () => { try { this.__ptFireLoad(true); } catch (e) {} };
+            const w = this.__ptRealm, busy = w && w.__pt_realmBusy && w.__pt_realmBusy();
+            if (busy) { this.__ptHoldLoad(); busy.then(fire, fire); } else __pt_soon(fire);
+          }
         }
         return;
       }
@@ -10425,6 +10432,7 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
     // Parsed whole, into a detached document first: the policy is read
     // before the tree is attached (scripts run on attach).
     const scratch = new Document();
+    scratch.__ptScratch = true;
     const root = __parseDocumentInto(scratch, html == null ? '' : html, true);
     if (root) __pt_cspFromMeta(root);
     __formSeq++;
@@ -10438,12 +10446,59 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
       __ptAdd.call(document, n);
       if (n.__ptType === ELEMENT_NODE) document.__ptDocEl = n;
     }
-    document.__ptReady = 'complete';
-    // Markup scripts run here and now, in this window.
+    // Markup scripts run here and now, in this window; external ones, and what
+    // the markup puts after them, when they arrive.
     if (root) for (const el of __tags(root, 'script')) {
       try { el.__ptRunScript(); } catch (e) {}
     }
+    const waits = __realmLoads.splice(0);
+    if (root) for (const el of __tags(root, 'link')) {
+      if (el.__ptLinkAt && /^stylesheet$/i.test(__ptGetL(el, 'rel') || '')) waits.push(__pt_subresource(el.__ptLinkAt, 'stylesheet').then(() => {}, () => {}));
+    }
+    if (!waits.length) { document.__ptReady = 'complete'; return document; }
+    document.__ptReady = 'loading';
+    const round = ++__realmRound;
+    __realmLoading = Promise.all(waits).then(() => new Promise((r) => __ptLater(r, 0))).then(() => {
+      if (round !== __realmRound) return;
+      __realmLoading = null;
+      __pt_parseDone();
+      __pt_finishLoad(false);
+    });
     return document;
+  };
+  // A frame window of this isolate has no driver to fetch and run its scripts:
+  // they come as subresources (the page sends those) and run here. Markup ones
+  // keep their order; inline ones wait for a blocking one before them.
+  let __realmChain = null, __realmBlocked = 0, __realmRound = 0, __realmLoading = null;
+  const __realmLoads = [];
+  globalThis.__pt_realmBusy = () => __realmLoading;
+  const __realmScript = (el, src) => {
+    const markup = !!el.__ptParserIns;
+    const run = (code, url) => {
+      document.__ptCurScript = el;
+      try { __pt_evalScript(String(code), url, 0); } catch (e) { __pt_reportError(e, 'frame script'); }
+      if (document.__ptCurScript === el) document.__ptCurScript = null;
+    };
+    if (!src) {
+      if (!markup || !__realmBlocked) return false;
+      __realmLoads.push(__realmChain = __realmChain.then(() => run(el.textContent, String(document.URL))));
+      return true;
+    }
+    let url = String(src);
+    try { url = new URL(url, document.baseURI).href; } catch (e) {}
+    const ordered = markup && !__ptHasA(el, 'async');
+    const blocks = ordered && !__ptHasA(el, 'defer');
+    const local = /^(blob|data):/.test(url) && typeof __pt_localSource === 'function';
+    const text = local ? Promise.resolve(__pt_localSource(url)) : __pt_subresourceText(url, blocks ? 'script' : 'script-low');
+    const done = (code) => {
+      if (blocks) __realmBlocked--;
+      if (typeof code === 'string') run(code, url);
+      el.__ptFireLoad(typeof code === 'string');
+    };
+    if (blocks) __realmBlocked++;
+    const at = ordered ? (__realmChain = (__realmChain || Promise.resolve()).then(() => text).then(done)) : text.then(done);
+    if (markup) __realmLoads.push(at);
+    return true;
   };
 
   globalThis.__pt_installDocument = (tree, dt, markup, mode, before, after) => {
@@ -19633,9 +19688,29 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
   // No captcha-specific knowledge here. `widgetOnly` searches only inside
   // shadow trees: the page's own form must never be submitted. In the
   // widget's frame the restriction is lifted.
+  const __srcdocWindow = (n) => {
+    const w = n.__ptLocal === 'iframe' && n.__ptRealm && __ptGetL(n, 'srcdoc') !== null ? n.__ptRealm : null;
+    return w && typeof w.__pt_findControl === 'function' ? w : null;
+  };
+  // Whether a srcdoc widget on the page shows a text field to fill in.
+  globalThis.__pt_widgetAsksText = (inside) => {
+    let asks = false;
+    const scan = (root) => {
+      for (const n of (root.__ptKids || [])) {
+        if (asks || n.__ptType !== ELEMENT_NODE || __isHiddenEl(n)) continue;
+        const w = __srcdocWindow(n);
+        if (w ? w.__pt_widgetAsksText(true) : inside && n.tagName === 'INPUT' && /^(text)?$/i.test(__ptGetL(n, 'type') || '')) asks = true;
+        else { if (n.__ptShadow) scan(n.__ptShadow); scan(n); }
+      }
+    };
+    const de = globalThis.document && globalThis.document.documentElement;
+    if (de) scan(de);
+    return asks;
+  };
   globalThis.__pt_findControl = (widgetOnly) => {
     __relayout();
-    const seen = [];
+    const seen = [], drawn = [], inner = [];
+    let asksText = false;
     const scan = (root, shadowed) => {
       for (const n of (root.__ptKids || [])) {
         if (n.__ptType !== ELEMENT_NODE) continue;
@@ -19663,6 +19738,24 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
                           label: (n.getAttribute && __ptGetL(n, 'aria-label')) || '' });
             }
           }
+          if (n.tagName === 'INPUT' && /^(text)?$/i.test(type)) asksText = true;
+          // A srcdoc frame lives in this isolate, so the core does not list it.
+          const w = __srcdocWindow(n);
+          if (w) {
+            const r = n.getBoundingClientRect();
+            for (const c of __ptJSON.parse(w.__pt_findControl(false))) {
+              c.x += r.x; c.y += r.y; c.at += Math.round(r.y);
+              inner.push(c);
+            }
+          }
+          // A checkbox drawn with plain elements has only its class to tell.
+          if (!control && !widgetOnly && /(^|[\s_-])checkbox(\s|$)/i.test((n.getAttribute && __ptGetL(n, 'class')) || '')) {
+            const r = n.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0 && r.width <= 400 && r.height <= 200) {
+              drawn.push({ tag: n.tagName, type: 'checkbox', x: r.x + Math.min(r.width, 24) / 2, y: r.y + Math.min(r.height, 24) / 2,
+                           at: Math.round(r.y), label: '' });
+            }
+          }
           if (n.__ptShadow) scan(n.__ptShadow, true);
           scan(n, shadowed);
         }
@@ -19670,6 +19763,11 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
     };
     const de = globalThis.document && globalThis.document.documentElement;
     if (de) scan(de, false);
+    // A widget that asks for text wants a person, not a press on its button.
+    if (!widgetOnly && asksText) return '[]';
+    // Its handlers come with the frame's scripts: no press before they ran.
+    if (!seen.length && document.readyState === 'complete') seen.push(...drawn);
+    if (!seen.length) seen.push(...inner);
     return __ptJSON.stringify(__s_slice(seen, 0, 8));
   };
 
@@ -19730,7 +19828,7 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
           const src = __ptGetL(n, 'src') || '';
           if (/\/cdn-cgi\/challenge-platform\//.test(src)) out.orchestrator = true;
           if (/captcha-delivery\.com|datadome/.test(src)) out.datadome = true;
-          if (/\/\.well-known\/ddos-guard\/js-challenge\//.test(src)) out.ddosguard = true;
+          if (/\/\.well-known\/ddos-guard\/(js-challenge|ddg-captcha-page)\//.test(src)) out.ddosguard = true;
         }
         if ((t === 'input' || t === 'textarea') && /^(cf-turnstile-response|g-recaptcha-response)$/.test(__ptGetL(n, 'name') || '') && n.value) out.token = true;
       });
@@ -19887,6 +19985,15 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
       send(next, M('mouseover', { relatedTarget: prev || null }, { which: 0, detail: 0 }));
       send(next, M('mouseenter', { ...nb(), relatedTarget: prev || null }, { which: 0, detail: 0 }));
     };
+    // A window of this isolate (an empty or srcdoc frame) takes its own input; the
+    // page sees the pointer enter the element and nothing after that.
+    const inner = el.__ptLocal === 'iframe' && !el.__ptFrameId && el.__ptRealm;
+    if (inner && typeof inner.__pt_mouse === 'function') {
+      hoverTo(el);
+      __lastSX = sx; __lastSY = sy;
+      const r = el.getBoundingClientRect();
+      return inner.__pt_mouse(type, x - r.x, y - r.y, button, clickCount, ox + r.x, oy + r.y);
+    }
     const held = __mouseDownEl ? 1 : 0;
     if (down) {
       hoverTo(el);

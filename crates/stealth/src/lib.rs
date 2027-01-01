@@ -1659,6 +1659,7 @@ const TIMERS_TEMPLATE: &str = r#"(() => {
     }
     return children;
   };
+  Object.defineProperty(globalThis, '__pt_liveRealms', { value: liveChildren, configurable: true, enumerable: false });
   const childDue = () => {
     let best = -1;
     for (const w of liveChildren()) {
@@ -9064,7 +9065,15 @@ const FETCH_TEMPLATE: &str = r#"(() => {
     if (n === 'range') return /^bytes=\d+-\d*$/.test(v);
     return false;
   };
-  const pageOrigin = () => { try { return String(globalThis.location.origin); } catch (e) { return 'null'; } };
+  // An empty or srcdoc frame has its creator's origin, a sandboxed one has none.
+  const pageOrigin = () => {
+    try {
+      const own = String(globalThis.location.origin), from = globalThis.__pt_creatorURL;
+      if (own !== 'null' || !from || !/^about:(blank|srcdoc)/.test(location.href)) return own;
+      const fe = globalThis.__ptFrameEl, box = fe ? fe.getAttribute('sandbox') : null;
+      return box !== null && !/(^|\s)allow-same-origin(\s|$)/i.test(box) ? own : new globalThis.URL(from).origin;
+    } catch (e) { return 'null'; }
+  };
   const crossOrigin = (url) => {
     try {
       const base = (globalThis.document && document.baseURI) || globalThis.location.href;
@@ -9188,13 +9197,42 @@ const FETCH_TEMPLATE: &str = r#"(() => {
   globalThis.__pt_imageCorsOk = (url) => imageCors.has(String(url));
 
   // Rust hooks -------------------------------------------------------------
-  globalThis.__pt_drainFetchQueue = () => { const q = queue.splice(0); return __ptJSON.stringify(q); };
-  globalThis.__pt_pendingFetches = () => pending.size;
+  // The requests of this isolate's frame windows go out with the page's, under
+  // an id of ours; `inRealm` leads the answer back.
+  const inRealm = new Map();
+  globalThis.__pt_drainFetchQueue = () => {
+    const q = queue.splice(0);
+    const live = typeof globalThis.__pt_liveRealms === 'function' ? globalThis.__pt_liveRealms() : [];
+    for (const w of __s_slice(live)) {
+      let theirs = [];
+      try { theirs = __ptJSON.parse(w.__pt_drainFetchQueue()); } catch (e) { continue; }
+      for (const r of theirs) {
+        if (r.cancel) {
+          for (const [id, at] of inRealm) if (at[0] === w && at[1] === r.id) { inRealm.delete(id); q.push({ id, cancel: true }); break; }
+          continue;
+        }
+        const id = fid++;
+        inRealm.set(id, [w, r.id]);
+        r.id = id;
+        q.push(r);
+      }
+    }
+    return __ptJSON.stringify(q);
+  };
+  const toRealm = (id, name, args) => {
+    const at = inRealm.get(id);
+    if (!at) return false;
+    inRealm.delete(id);
+    try { at[0][name](at[1], ...args); } catch (e) {}
+    return true;
+  };
+  globalThis.__pt_pendingFetches = () => pending.size + inRealm.size;
 
   // `bytes64`: the body's own bytes when they are not UTF-8 text (an mp3, an image, a
   // protobuf). `body` is then lossy text, as `text()` would decode it.
   const __b64bytes = typeof globalThis.__pt_base64Bytes === 'function' ? globalThis.__pt_base64Bytes : null;
   globalThis.__pt_fetchResolve = (id, status, statusText, headers, body, finalUrl, bytes64) => {
+    if (toRealm(id, '__pt_fetchResolve', [status, statusText, headers, body, finalUrl, bytes64])) return;
     const p = pending.get(id); if (!p) return; pending.delete(id);
     if (globalThis.__pt_encTrace) { try { (globalThis.__pt_parentConsole || console).error('[fetch] ' + Math.round(performance.now()) + 'ms #' + id + ' resp ' + status + ' len=' + (body == null ? 0 : (body.byteLength || body.length || 0)) + ' ' + __s_slice(String(p.url), -60) + ' hdrs=' + __s_slice(JSON.stringify(headers), 0, 300) + ((body && (body.byteLength || body.length || 0) < 500) ? ' body=' + __s_slice(JSON.stringify(typeof body === 'string' ? body : new TextDecoder().decode(body)), 0, 400) : '')); } catch (e) {} }
     const lower = {}; for (const k in headers) lower[__s_toLowerCase(k)] = headers[k];
@@ -9221,7 +9259,7 @@ const FETCH_TEMPLATE: &str = r#"(() => {
     // with `_body` and `_bytes` showing as own properties.
     const finalU = finalUrl || p.url;
     let type = 'basic';
-    try { if (globalThis.location && new globalThis.URL(finalU).origin !== globalThis.location.origin) type = 'cors'; } catch (e) {}
+    try { if (globalThis.location && new globalThis.URL(finalU).origin !== pageOrigin()) type = 'cors'; } catch (e) {}
     const resp = globalThis.__pt_makeResponse({
       status, statusText: statusText || '', url: finalU, type,
       redirected: !!finalUrl && __s_replace(finalUrl, /#.*$/, '') !== __s_replace(String(p.url), /#.*$/, ''),
@@ -9234,6 +9272,7 @@ const FETCH_TEMPLATE: &str = r#"(() => {
     p.resolve(resp);
   };
   globalThis.__pt_fetchReject = (id, msg) => {
+    if (toRealm(id, '__pt_fetchReject', [msg])) return;
     const p = pending.get(id); if (!p) return; pending.delete(id);
     if (globalThis.__pt_encTrace) { try { (globalThis.__pt_parentConsole || console).error('[fetch] ' + Math.round(performance.now()) + 'ms #' + id + ' FAIL ' + __s_slice(String(msg), 0, 80) + ' ' + __s_slice(String(p.url), -60)); } catch (e) {} }
     // Chrome says exactly `Failed to fetch` and nothing else, whatever went

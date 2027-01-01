@@ -3579,7 +3579,9 @@ impl BrowserContext {
                 tracing::info!(target: "nokk", elapsed_ms = t.elapsed().as_millis(), "interstitial moved on");
                 break ChallengeStatus::Cleared;
             }
-            if pressed == 0 && gate_checked.elapsed() >= std::time::Duration::from_millis(500) {
+            // DDoS-Guard leaves neither a token nor a known lock: only its page going away tells.
+            if (pressed == 0 || gate_seen == Some(ChallengeKind::DdosGuard))
+                && gate_checked.elapsed() >= std::time::Duration::from_millis(500) {
                 gate_checked = std::time::Instant::now();
                 let state = self.challenge_state().await;
                 if state.kind != ChallengeKind::None {
@@ -3617,7 +3619,12 @@ impl BrowserContext {
             // Only once a gate is on the page: without one, the control in a frame
             // is someone else's (a cookie-consent banner), and pressing it is not
             // ours to do.
+            // DDoS-Guard's checkbox stays while its server thinks, and every click on it is
+            // another request.
+            let waits = gate_seen == Some(ChallengeKind::DdosGuard)
+                && last_press.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(10));
             if gate_seen.is_some()
+                && !waits
                 && pressed < MAX_PRESSES
                 && !self.stopped_at_clearance.load(std::sync::atomic::Ordering::Acquire)
             {
@@ -3828,6 +3835,11 @@ impl BrowserContext {
     /// grid, the audio task, or the "try again later" refusal.
     async fn widget_wants_a_person(&self) -> bool {
         const JS: &str = "!!document.querySelector('.rc-imageselect-challenge .rc-imageselect-tile, .rc-imageselect-target, .rc-audiochallenge-response-field, .rc-doscaptcha-header')";
+        // A text to type from a picture (DDoS-Guard).
+        let asks = self.evaluate("typeof __pt_widgetAsksText === 'function' && __pt_widgetAsksText(false)").await;
+        if asks.is_ok_and(|v| v.as_bool() == Some(true) || v.as_str() == Some("true")) {
+            return true;
+        }
         for f in self.frame_list() {
             if !f.url.contains("/recaptcha/") || !f.url.contains("/bframe") {
                 continue;
@@ -13916,11 +13928,13 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
                     let mut buf = [0u8; 4096];
                     let n = stream.read(&mut buf).await.unwrap_or(0);
                     let req = String::from_utf8_lossy(&buf[..n]).to_string();
-                    let Some(body) = page(req.split(' ').nth(1).unwrap_or("/"), port) else {
+                    let path = req.split(' ').nth(1).unwrap_or("/");
+                    let mime = if path.ends_with(".css") { "text/css" } else { "text/html" };
+                    let Some(body) = page(path, port) else {
                         tokio::time::sleep(std::time::Duration::from_secs(30)).await;
                         return;
                     };
-                    let resp = format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                    let resp = format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: {mime}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
                     let _ = stream.write_all(resp.as_bytes()).await;
                 });
             }
@@ -13951,6 +13965,33 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         false
+    }
+
+    /// A srcdoc frame loads its own scripts and sheets, in order, and can make requests.
+    #[tokio::test]
+    async fn a_srcdoc_frame_loads_what_its_markup_names() {
+        let _serial = serial().await;
+        let port = serve_pages(|path, _| {
+            Some(match path {
+                "/x.css" => ".box{width:28px;height:28px}".into(),
+                "/x.js" => "window.ext = 1; log('ext');".into(),
+                "/data" => "body".into(),
+                "/" => r#"<body><script>window.got = []</script><iframe id=f onload="got.push('frame load')" srcdoc="<html><head>
+<script>window.log = (s) => parent.got.push(s)</script><link rel='stylesheet' href='/x.css'><script src='/x.js'></script>
+<script>log('after ' + window.ext + ' ' + document.readyState); document.addEventListener('DOMContentLoaded', () => log('dcl')); addEventListener('load', () => log('load'));</script>
+</head><body><div id=b class=box></div></body></html>"></iframe></body>"#
+                    .into(),
+                _ => return None,
+            })
+        })
+        .await;
+        let (_engine, ctx) = page_at(&format!("http://127.0.0.1:{port}/")).await;
+        until_true(&ctx, "got.includes('frame load')").await;
+        assert_eq!(ctx.evaluate("got.join()").await.unwrap(), Value::String("ext,after 1 loading,dcl,load,frame load".into()));
+        let js = "document.getElementById('f').contentDocument.getElementById('b').getBoundingClientRect().width === 28";
+        assert!(until_true(&ctx, js).await);
+        ctx.evaluate("frames[0].fetch('/data').then((r) => r.text()).then((t) => got.push(t)); 0").await.unwrap();
+        assert!(until_true(&ctx, "got.includes('body')").await);
     }
 
     /// A frame inside a frame is its parent's, not the page's: the parent goes on
@@ -16207,6 +16248,38 @@ href|http://www.w3.org/1999/xlink href|http://www.w3.org/1999/xlink".into()));
             .await
             .unwrap();
         assert_eq!(ctx.challenge_state().await.kind.as_str(), "none");
+    }
+
+    /// DDoS-Guard's manual check: a checkbox drawn with plain elements in a srcdoc
+    /// frame. A press passes it or brings a picture to read, which is a person's.
+    #[tokio::test]
+    async fn the_ddos_guard_captcha_page_is_pressed() {
+        let _serial = serial().await;
+        let engine = engine(1, 2);
+        let page = |answer: &str| {
+            format!(
+                r#"<html><head><title>DDOS-GUARD</title><script type=x src="/.well-known/ddos-guard/ddg-captcha-page/index.js"></script></head><body>
+<iframe width=400 height=500 srcdoc="<div class='c' style='width:300px;height:70px'><div class='ddg-captcha__checkbox' style='width:28px;height:28px'></div></div>
+<div id='ddg-challenge' style='display: none'><input name='captcha'><button type='submit' onclick='parent.submitted = true'>Verify</button></div>
+<script>document.querySelector('.c').onclick = (e) => parent.postMessage('click:' + e.isTrusted, '*');
+onmessage = () => {{ document.querySelector('.c').style.display = 'none'; document.getElementById('ddg-challenge').style.display = 'block'; }};</script>"></iframe>
+<script>onmessage = (e) => {{ window.got = e.data; window.clicks = (window.clicks || 0) + 1; {answer} }};</script></body></html>"#
+            )
+        };
+        let budget = std::time::Duration::from_secs(15);
+
+        let ctx = engine.new_context().await.unwrap();
+        ctx.load_html("https://example.com/", &page("document.querySelector('script').remove(); document.title = 'site';")).await.unwrap();
+        assert_eq!(ctx.challenge_state().await.kind.as_str(), "ddos-guard");
+        let out = ctx.solve_challenge(budget).await;
+        assert_eq!((out.status.as_str(), out.presses), ("cleared", 1));
+        assert_eq!(ctx.evaluate("got").await.unwrap(), Value::String("click:true".into()));
+        assert_eq!(ctx.evaluate("String(clicks)").await.unwrap(), Value::String("1".into()));
+
+        ctx.load_html("https://example.com/", &page("frames[0].postMessage('load', '*');")).await.unwrap();
+        let out = ctx.solve_challenge(budget).await;
+        assert_eq!((out.status.as_str(), out.presses), ("needs-human", 1));
+        assert_eq!(ctx.evaluate("String(window.submitted)").await.unwrap(), Value::String("undefined".into()));
     }
 
     /// With a header CSP Chrome hides nonces: the attribute reads empty, the
