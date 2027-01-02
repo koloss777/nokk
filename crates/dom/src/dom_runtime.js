@@ -14890,7 +14890,8 @@ const CHROME_IFACE_MEMBERS = {"HTMLAnchorElement":["attributionSrc","charset","c
   // finds on the Linux profile, measured: the canvas substitution table.
   const __PROFILE_FAMILIES = new Set(['sans-serif', 'serif', 'monospace', 'system-ui', 'arial', 'helvetica',
     'times new roman', 'times', 'courier new', 'courier', 'liberation sans', 'liberation serif', 'liberation mono',
-    'dejavu sans', 'dejavu serif', 'dejavu sans mono', 'noto sans mono', 'arimo', 'tinos', 'cousine', 'cantarell']);
+    'dejavu sans', 'dejavu serif', 'dejavu sans mono', 'noto sans mono', 'arimo', 'tinos', 'cousine', 'cantarell',
+    'noto color emoji', 'opensymbol']);
   const __familyHere = new Map();
   function __familyInstalled(name, quoted) {
     const low = __s_toLowerCase(name);

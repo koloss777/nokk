@@ -2816,6 +2816,20 @@ pub fn late_interfaces_script() -> String {
     return __pt_subresourceText(abs, 'font', o.referrer || null)
       .then((text) => typeof text === 'string' && FONT_MAGIC.test(text), () => false);
   };
+  // Without the font files (a build without `render`), what `local()` finds on the
+  // Linux profile: full and PostScript names of the families `font-family` finds.
+  // A desktop browser with no font at all is refused by Cloudflare's check.
+  const profileFaces = { __proto__: null, 'opensymbol': 1, 'noto color emoji': 1, 'notocoloremoji': 1 };
+  for (const [family, ...faces] of [
+    ['liberation sans', '', 'bold', 'italic', 'bold italic'], ['liberation serif', '', 'bold', 'italic', 'bold italic'],
+    ['liberation mono', '', 'bold', 'italic', 'bold italic'], ['dejavu serif', '', 'bold', 'italic', 'bold italic'],
+    ['dejavu sans', '', 'bold', 'oblique', 'bold oblique'], ['dejavu sans mono', '', 'bold', 'oblique', 'bold oblique'],
+    ['noto sans mono', 'regular', 'bold'], ['cantarell', 'regular', 'bold', 'light', 'thin', 'extra bold'],
+  ]) for (const f of faces) {
+    profileFaces[family + (f && ' ' + f)] = 1;
+    profileFaces[family.replace(/ /g, '') + (f && '-' + f.replace(/ /g, ''))] = 1;
+  }
+  const inProfile = (name) => __s_toLowerCase(name) in profileFaces;
   const start = (face, quiet) => {
     const o = state.get(face);
     if (!o) return Promise.reject(__pt_mkErr(TypeError, 'Illegal invocation'));
@@ -2832,7 +2846,7 @@ pub fn late_interfaces_script() -> String {
       if (i >= list.length) return Promise.resolve(false);
       const [kind, arg] = list[i];
       if (kind === 'local') {
-        const have = !!(arg && typeof globalThis.__pt_localFont === 'function' && __pt_localFont(arg));
+        const have = !!arg && (typeof globalThis.__pt_localFont === 'function' ? !!__pt_localFont(arg) : inProfile(arg));
         return have ? Promise.resolve(true) : next(i + 1);
       }
       return fetchFont(o, arg).then((ok) => (ok ? true : next(i + 1)));

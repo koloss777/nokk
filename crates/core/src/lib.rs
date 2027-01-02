@@ -18886,7 +18886,6 @@ opacity: 0.9; flex-flow: column; }",
             window.__out = { shape: Object.getOwnPropertyNames(FontFace.prototype).sort().join(','),
                              len: FontFace.length,
                              tag: Object.prototype.toString.call(new FontFace('x', 'local("DejaVu Sans")')) };
-            window.__out.native = typeof __pt_localFont === 'function';
             const names = ['DejaVu Sans', 'Liberation Sans', 'Arial', 'Zzz Quux'];
             const faces = names.map((n) => new FontFace('\u043f\u0440\u043e\u0431\u0430', 'local("' + n + '")'));
             window.__out.before = faces[0].status;
@@ -18912,25 +18911,15 @@ variationSettings,weight",
         assert_eq!(out["len"], 2);
         assert_eq!(out["tag"], "[object FontFace]");
         assert_eq!(out["before"], "unloaded");
-        // A build without `render` knows no fonts: it rejects everything, so only the
-        // shape is checked.
-        if out["native"] == true {
-            assert_eq!(
-                out["result"],
-                serde_json::json!(["DejaVu Sans", "Liberation Sans", "NetworkError", "NetworkError"]),
-                "installed fonts found, substituted and made-up ones not: {out}"
-            );
-            assert_eq!(
-                out["after"],
-                serde_json::json!(["loaded", "loaded", "error", "error"])
-            );
-        } else {
-            assert_eq!(
-                out["result"],
-                serde_json::json!(["NetworkError", "NetworkError", "NetworkError", "NetworkError"]),
-                "without fonts everything rejects: {out}"
-            );
-        }
+        assert_eq!(
+            out["result"],
+            serde_json::json!(["DejaVu Sans", "Liberation Sans", "NetworkError", "NetworkError"]),
+            "installed fonts found, substituted and made-up ones not: {out}"
+        );
+        assert_eq!(
+            out["after"],
+            serde_json::json!(["loaded", "loaded", "error", "error"])
+        );
         assert_eq!(out["size"], 1, "the set is real: {out}");
         assert_eq!(out["has"], true);
         assert_eq!(out["sizeAfter"], 0);
