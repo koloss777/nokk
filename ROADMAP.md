@@ -389,6 +389,13 @@ ceiling.
   *through* that proxy and cached, moves a context's `Intl` timezone + `navigator.languages`
   to match its exit IP (a mismatch is a documented tell — a technique clearcote uses).
   Best-effort: a failed lookup or an uncarried zone keeps the profile's coherent default.
+- ⬜ **Font sets per profile.** Every context lists the same installed fonts, so many
+  profiles are easy to tie together by them. Ship a few plausible sets (a stock Debian,
+  Ubuntu, Fedora desktop; stock Windows and macOS) and let the profile pick one, the same
+  for `local()`, `font-family` and text widths. Chosen by nokk, not assembled by the user:
+  an odd set stands out more than a shared one. The Windows and macOS presets need it
+  first: they report Linux fonts today and do not pass Cloudflare's full challenge
+  (the Linux one does).
 - ✅ **Persistent / named sessions — warm up once, resume anytime.** Give a session a name
   and its cookie jar (incl. session-only cookies and `cf_clearance`) persists to
   `<store>/<name>.json`, so a session warmed up once (log in, clear a challenge) re-attaches
