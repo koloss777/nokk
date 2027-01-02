@@ -2692,9 +2692,7 @@ if (s.length >= __DUMPLO__ && s.length <= __DUMPHI__ && !(globalThis.__ptD = glo
                 c.add_init_script(hook);
             }
             c.navigate(url).await?;
-            let title = c.evaluate("document.title").await.unwrap_or_default();
-            let challenged =
-                matches!(&title, serde_json::Value::String(s) if s.contains("Just a moment"));
+            let challenged = c.challenge_state().await.kind.as_str() == "cloudflare-interstitial";
             ctx = Some(c);
             if !challenged || attempt == cli.retries {
                 if challenged && cli.retries > 0 {
@@ -3055,8 +3053,7 @@ if (s.length >= __DUMPLO__ && s.length <= __DUMPHI__ && !(globalThis.__ptD = glo
         // A challenge still in place at exit means the clearance is dead; say so
         // instead of returning the Just a moment page as if it loaded normally.
         let final_title = ctx.evaluate("document.title").await.unwrap_or_default();
-        let at_gate = matches!(&final_title, serde_json::Value::String(s) if s.contains("Just a moment"))
-            || ctx.challenge_state().await.kind.as_str() == "ddos-guard";
+        let at_gate = matches!(ctx.challenge_state().await.kind.as_str(), "cloudflare-interstitial" | "ddos-guard");
         // `--until-clearance` stops on the gate's page on purpose, lock in hand.
         let still_challenged = at_gate && !ctx.stopped_at_clearance();
         if at_gate && !still_challenged {

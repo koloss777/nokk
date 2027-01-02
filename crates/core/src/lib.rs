@@ -3497,7 +3497,13 @@ impl BrowserContext {
         seen.is_some()
             && !self.is_loading()
             && seen == self.clearance_value_for(&self.document_url())
-            && matches!(self.evaluate("document.title").await, Ok(Value::String(s)) if s.contains("Just a moment"))
+            && self.at_interstitial().await
+    }
+
+    /// Cloudflare's own page is in front. Its title is translated ("Un instant…"),
+    /// so the title alone does not tell.
+    async fn at_interstitial(&self) -> bool {
+        self.challenge_state().await.kind == ChallengeKind::CloudflareInterstitial
     }
 
     /// Wait for a challenge on the page to finish, pressing whatever it puts up
@@ -3511,7 +3517,6 @@ impl BrowserContext {
         const MAX_PRESSES: usize = 3;
         let mut pressed = 0usize;
         let mut seen_controls = std::collections::HashSet::new();
-        let is_interstitial = |v: &serde_json::Value| matches!(v, serde_json::Value::String(s) if s.contains("Just a moment"));
         // A page with no gate has nothing to solve: waiting out the whole budget
         // there cost every unprotected site the full 30 s. Some grace first —
         // a widget can be inserted by script a moment after the load.
@@ -3561,7 +3566,7 @@ impl BrowserContext {
                 // the interstitial's page rather than the site's.
                 let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
                 while std::time::Instant::now() < until
-                    && is_interstitial(&self.evaluate("document.title").await.unwrap_or_default())
+                    && self.at_interstitial().await
                     && !self.gate_ignores_lock().await
                 {
                     let _ = self.run_event_loop().await;
@@ -3572,7 +3577,7 @@ impl BrowserContext {
                     seen_controls.clear();
                     continue;
                 }
-                if is_interstitial(&self.evaluate("document.title").await.unwrap_or_default()) {
+                if self.at_interstitial().await {
                     tracing::warn!(target: "nokk", "cleared, but the interstitial did not move on");
                     break ChallengeStatus::ClearedButStuck;
                 }
@@ -12864,6 +12869,37 @@ false,true".into()));
         ctx.set_cookie("cf_clearance=mine; Domain=site-a.test; Path=/", "https://www.site-a.test/");
         assert!(ctx.challenge_state().await.cleared);
         assert_eq!(ctx.clearance_value_for("https://www.site-a.test/x").as_deref(), Some("mine"));
+    }
+
+    /// Cloudflare translates its page, title included, to the visitor's language. A
+    /// lock that did not open the page is no clearance there either.
+    #[tokio::test]
+    async fn a_translated_interstitial_is_still_a_gate() {
+        let _serial = serial().await;
+        let port = serve_pages(|_, _| {
+            Some("<html><head><title>Un instant\u{2026}</title><script>window._cf_chl_opt = {};</script>\
+                  <script type=x src='/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1'></script></head><body></body></html>".into())
+        })
+        .await;
+        let engine = Engine::new(EngineConfig {
+            pool: PoolConfig { workers: 1, max_live_contexts: 2, max_heap_mb: None },
+            use_real_network: true,
+            ..Default::default()
+        })
+        .expect("engine");
+        let ctx = engine.new_context().await.unwrap();
+        let url = format!("http://127.0.0.1:{port}/");
+        ctx.set_cookie("cf_clearance=stale; Path=/", &url);
+        ctx.navigate(&url).await.unwrap();
+        assert!(ctx.clearance_value_for(&url).is_some());
+        assert_eq!(ctx.challenge_state().await.kind.as_str(), "cloudflare-interstitial");
+        let out = ctx.solve_challenge(std::time::Duration::from_secs(1)).await;
+        assert_eq!(out.status.as_str(), "timeout");
+        // An open site has Cloudflare's object and a script of its own.
+        ctx.load_html(&url, "<title>Login</title><script>window._cf_chl_opt = {};</script><script type=x src='/cdn-cgi/challenge-platform/scripts/precursor/main.js'></script>")
+            .await
+            .unwrap();
+        assert_eq!(ctx.challenge_state().await.kind.as_str(), "none");
     }
 
     /// Cross-origin frames of pages loading at once each get a thread of their

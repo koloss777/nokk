@@ -19826,7 +19826,8 @@ const CS_REPLACED = {"block-size":"150px","border-block-end-style":"inset","bord
         if (t === 'iframe' && /\/recaptcha\/(api2|enterprise)\/anchor/.test(__ptGetL(n, 'src') || '') && !/size=invisible/.test(__ptGetL(n, 'src') || '')) out.recaptcha = true;
         if (t === 'script') {
           const src = __ptGetL(n, 'src') || '';
-          if (/\/cdn-cgi\/challenge-platform\//.test(src)) out.orchestrator = true;
+          // Not any challenge-platform script: a page behind the gate loads some too.
+          if (/\/cdn-cgi\/challenge-platform\/.*\/orchestrate\//.test(src)) out.orchestrator = true;
           if (/captcha-delivery\.com|datadome/.test(src)) out.datadome = true;
           if (/\/\.well-known\/ddos-guard\/(js-challenge|ddg-captcha-page)\//.test(src)) out.ddosguard = true;
         }

@@ -13,7 +13,7 @@
 NOKK=${NOKK:-./target/release/nokk}   # or: NOKK=$(command -v nokk) tools/cf-check.sh
 PROBE='(() => { const t = document.querySelector("[name=cf-turnstile-response]");
   const n = performance.getEntriesByType("navigation")[0];
-  return "HTTP " + (n ? n.responseStatus : "?") + "  |  " + document.title + "  |  " + (/Just a moment/i.test(document.title) ? "GATE" : "page")
+  return "HTTP " + (n ? n.responseStatus : "?") + "  |  " + document.title + "  |  " + ([...document.scripts].some((s) => /challenge-platform.*orchestrate/.test(s.src)) ? "GATE" : "page")
     + (t && t.value ? "  |  token " + t.value.length + " chars" : ""); })()'
 for url in \
   https://www.chess.com/login \
